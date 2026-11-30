@@ -127,7 +127,23 @@ pub async fn select_step_with_extension(
         return Ok(SelectionStep::DeadlineReached);
     }
     super::binding::deadline(scope, now_ms)?;
-    crate::runner::durable::check_stops(database, config).await?;
+    let stopped = crate::runner::durable::check_stops(database, config).await?;
+    let filtered;
+    let states = if stopped.is_empty() {
+        &config.states
+    } else {
+        filtered = config
+            .states
+            .iter()
+            .filter(|state| !stopped.iter().any(|stop| &stop.state == *state))
+            .cloned()
+            .collect();
+        &filtered
+    };
+    if states.is_empty() {
+        return Ok(SelectionStep::Empty);
+    }
+    let eligible = EligibleSelection { config, states };
     let progress = stream::iter((0..100).map(Ok::<_, anyhow::Error>))
         .try_fold(ControlFlow::Continue(()), |progress, _| async move {
             match progress {
@@ -135,7 +151,7 @@ pub async fn select_step_with_extension(
                 ControlFlow::Continue(()) => {
                     policy_candidate(
                         database,
-                        config,
+                        eligible,
                         scope,
                         now_ms,
                         owned,
@@ -154,9 +170,15 @@ pub async fn select_step_with_extension(
     }
 }
 
+#[derive(Clone, Copy)]
+struct EligibleSelection<'a> {
+    config: &'a Config,
+    states: &'a [String],
+}
+
 async fn policy_candidate(
     database: &Database,
-    config: &Config,
+    eligible: EligibleSelection<'_>,
     scope: &PageScope,
     now_ms: i64,
     owned: &[i64],
@@ -164,7 +186,14 @@ async fn policy_candidate(
     deadline_extension: Option<&DeadlineExtensionAuthorization>,
 ) -> Result<ControlFlow<Option<PageRequest>>> {
     let Some(job) = database
-        .next_durable_page_scheduled(config, scope, now_ms, owned, scheduling)
+        .next_durable_page_scheduled(
+            eligible.config,
+            eligible.states,
+            scope,
+            now_ms,
+            owned,
+            scheduling,
+        )
         .await?
     else {
         return Ok(ControlFlow::Break(None));
@@ -177,7 +206,8 @@ async fn policy_candidate(
         }
         None => super::request(job, scope)?,
     };
-    let Some(exclusion) = crate::acquisition::ScopeExclusion::bind(config, &request)? else {
+    let Some(exclusion) = crate::acquisition::ScopeExclusion::bind(eligible.config, &request)?
+    else {
         return Ok(ControlFlow::Break(Some(request)));
     };
     match database.durable_exclude(&request, &exclusion).await? {
@@ -196,6 +226,8 @@ mod deadline_history_tests;
 mod exclusion_scan_tests;
 #[cfg(test)]
 mod reviewed_legacy_tests;
+#[cfg(test)]
+mod state_access_stop_tests;
 #[cfg(test)]
 mod tests;
 

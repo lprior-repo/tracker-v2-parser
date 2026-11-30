@@ -163,6 +163,14 @@ impl Config {
                 || (!self.sources.athleticnet.enabled && self.sources.milesplit.enabled),
             "profile_coverage_only requires MileSplit enabled and Athletic.net disabled"
         );
+        ensure!(
+            !self.acquisition.continue_on_state_access_stop()
+                || (!self.sources.athleticnet.enabled
+                    && self.sources.milesplit.enabled
+                    && self.sources.milesplit.transport == TransportMode::Http
+                    && !self.acquisition.includes_contacts()),
+            "continue_on_state_access_stop requires MileSplit HTTP public results without contacts"
+        );
         let mut states = self
             .states
             .iter()

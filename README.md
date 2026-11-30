@@ -61,6 +61,15 @@ Changing states restricts resumed checkpoint acquisition and unfinished-work
 reporting without deleting or resetting saved data from other states. Unknown
 checkpoint scope is not permission to start an unrelated national crawl.
 Provider-wide access stops still require human review.
+For MileSplit HTTP public results with school-contact collection disabled,
+`continue_on_state_access_stop = true` under `[acquisition]` skips states whose
+state-specific HTTPS site returned a recorded access denial. The denied host
+and checkpoint stay blocked and appear in the crawl report with the HTTP status.
+Acquisition continues for eligible states in the same request. A shared or
+unconfirmed source stop still requires review. The workbook's Review sheet
+retains the original blocked checkpoint when it falls within the export scope.
+If a batch export ends in a terminal error under this policy, the crawl report
+records the export error and eligible work can continue.
 Graduation-year filtering skips athlete-profile checkpoints already known to
 belong to another cohort without changing their saved status or attempts.
 Profiles with unknown graduation years remain eligible for discovery.
@@ -1010,6 +1019,7 @@ start a new generation; a running generation keeps its frozen configuration.
 | `run.cooldown_seconds` | Bound workflow cooldown, from 15 to 3,600 seconds; never replenishes page attempts |
 | `acquisition.profile_coverage_only` | `true` sweeps saved school chains; use `false` to discover an empty state/cohort |
 | `acquisition.collect_contacts` | Discover and parse published school contacts |
+| `acquisition.continue_on_state_access_stop` | Flag verified state-specific MileSplit HTTP denials and continue elsewhere. Enabled in the 2028 next-states profile with contact collection disabled. |
 | `limits.requests_per_second` | Shared provider and origin request ceiling, at most 3 |
 | `limits.contact_requests_per_second` | Contact request ceiling within the provider limit |
 | `limits.concurrency` | At most 3 simultaneous acquisition slots, shared across campaigns |

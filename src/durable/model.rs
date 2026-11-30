@@ -65,8 +65,12 @@ pub struct CrawlReport {
     pub phase: CrawlPhase,
     pub progress: BatchProgress,
     pub export: Option<operations::OperationResult>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub export_error: Option<String>,
     pub continuation: Option<String>,
     pub stopped_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub state_access_stops: Vec<crate::runner::durable::StateAccessStop>,
 }
 
 use super::{operations, page::PageOutcome};

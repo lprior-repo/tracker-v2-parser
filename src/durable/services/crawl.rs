@@ -12,7 +12,7 @@ use super::{
 use crate::durable::{
     effects,
     model::{self, BatchProgress, CrawlPhase, CrawlReport, CrawlRequest, QueueState},
-    operations::{OperationRequest, OperationSpec},
+    operations::{OperationRequest, OperationResult, OperationSpec},
     page,
 };
 
@@ -49,7 +49,9 @@ impl AthleticCrawl {
                 phase: request.phase(),
                 progress: BatchProgress::default(),
                 export: None,
+                export_error: None,
                 continuation: None,
+                state_access_stops: Vec::new(),
                 stopped_reason: Some(
                     "durable crawl deadline reached; retained checkpoints are resumable".into(),
                 ),
@@ -83,27 +85,68 @@ impl AthleticCrawl {
                 config: request.config().clone(),
             },
         };
-        let Json(export) = ctx
+        let export = ctx
             .service_client::<AthleticOperationsClient>()
             .execute(Json(operation))
             .idempotency_key(format!("{}-export", request.workflow_key()))
             .call()
-            .await?;
-        let now = effects::now!(&ctx)?;
+            .await;
+        self.finish_batch(&ctx, &request, progress, export).await
+    }
+
+    #[handler]
+    async fn status(
+        &self,
+        ctx: SharedWorkflowContext<'_>,
+    ) -> HandlerResult<Json<Option<CrawlReport>>> {
+        Ok(Json(
+            ctx.get::<Json<CrawlReport>>("report")
+                .await?
+                .map(|Json(value)| value),
+        ))
+    }
+
+    async fn finish_batch(
+        &self,
+        ctx: &WorkflowContext<'_>,
+        request: &CrawlRequest,
+        progress: BatchProgress,
+        export: Result<Json<OperationResult>, TerminalError>,
+    ) -> HandlerResult<Json<CrawlReport>> {
+        let skip_state_stops = request.config().acquisition.continue_on_state_access_stop();
+        let (export, export_error) = match export {
+            Ok(Json(export)) => (Some(export), None),
+            Err(error) if skip_state_stops => (None, Some(error.to_string())),
+            Err(error) => return Err(error.into()),
+        };
+        let now = effects::now!(ctx)?;
         let scope = request.page_scope().terminal()?;
-        let due = effects::record!(&ctx, "read-durable-cooldown", || self
+        let state_access_stops = if skip_state_stops {
+            effects::record!(ctx, "read-state-access-stops", || {
+                crate::runner::durable::check_stops(&self.runtime.database, request.config())
+            })?
+        } else {
+            Vec::new()
+        };
+        let stopped_states: Vec<&str> = state_access_stops
+            .iter()
+            .map(|stop| stop.state.as_str())
+            .collect();
+        let due = effects::record!(ctx, "read-durable-cooldown", || self
             .runtime
             .database
-            .durable_due(&scope.run_generation))?;
-        let phase = next_phase(&request, &progress, due);
+            .durable_due_outside_states(&scope.run_generation, &stopped_states))?;
+        let phase = next_phase(request, &progress, due);
         let mut report = CrawlReport {
             generation: request.generation().to_owned(),
             batch: request.batch(),
             phase,
             progress,
-            export: Some(export),
+            export,
+            export_error,
             continuation: None,
             stopped_reason: None,
+            state_access_stops,
         };
         if now >= request.deadline_ms() {
             report.stopped_reason =
@@ -111,8 +154,11 @@ impl AthleticCrawl {
         } else if request.is_last_batch() {
             report.stopped_reason = Some(model::BATCH_LIMIT_REACHED.into());
         } else if phase == CrawlPhase::Complete {
-            report.stopped_reason =
-                Some("no eligible or deferred pages remain in configured scope".into());
+            report.stopped_reason = Some(if report.state_access_stops.is_empty() {
+                "no eligible or deferred pages remain in configured scope".into()
+            } else {
+                "eligible work exhausted; access-stopped states remain flagged for review".into()
+            });
         } else {
             let next = request.next(phase).terminal()?.upgraded_scheduler();
             let delay = if report.progress.queue == QueueState::NoEligiblePage
@@ -132,18 +178,6 @@ impl AthleticCrawl {
         }
         ctx.set("report", Json(report.clone()));
         Ok(Json(report))
-    }
-
-    #[handler]
-    async fn status(
-        &self,
-        ctx: SharedWorkflowContext<'_>,
-    ) -> HandlerResult<Json<Option<CrawlReport>>> {
-        Ok(Json(
-            ctx.get::<Json<CrawlReport>>("report")
-                .await?
-                .map(|Json(value)| value),
-        ))
     }
 
     async fn batch(

@@ -1,7 +1,6 @@
 use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
-use futures::{TryStreamExt, stream};
 
 pub mod durable;
 mod replay;
@@ -92,36 +91,6 @@ impl Runner {
         );
         Ok(targets)
     }
-}
-
-async fn check_source_stops(database: &Database, config: &Config) -> Result<()> {
-    stream::iter(config.enabled_sources().into_iter().map(Ok::<_, anyhow::Error>)).try_for_each(|source| async move {
-        let stops: Vec<(i64, String, i32, serde_json::Value,Option<String>,bool)> = sqlx::query_as(
-            "SELECT p.id,p.url,p.attempts,p.cursor,p.last_error,NOT EXISTS(SELECT 1 FROM durable_page_operations d JOIN durable_page_attempts a USING(operation_id) WHERE d.page_id=p.id AND (a.capture IS NOT NULL OR a.parsed IS NOT NULL)) AND NOT EXISTS(SELECT 1 FROM durable_page_receipts r WHERE r.page_id=p.id) AND NOT EXISTS(SELECT 1 FROM durable_page_operations d JOIN durable_wire_requests w USING(operation_id) WHERE d.page_id=p.id) FROM scrape_pages p WHERE p.source=$1 AND p.status='blocked' AND p.cursor->>'kind' <> 'contacts' ORDER BY p.id LIMIT 1001",
-        )
-        .bind(source.as_str())
-        .fetch_all(database.pool())
-        .await
-        .context("checking source access stops")?;
-        ensure!(
-            stops.len() <= 1000,
-            "too many source stops; human review required"
-        );
-        stream::iter(stops.iter().map(Ok::<_,anyhow::Error>))
-            .try_for_each(|(checkpoint,address, attempts, cursor,detail,no_remote_evidence)| async move {
-                let scoped = matches!(config.acquisition,crate::acquisition::AcquisitionPolicy::PublicResults { .. })
-                    && *no_remote_evidence
-                    && crate::database::local_access_stop::permits_derived(database.pool(), *checkpoint,address).await?;
-                ensure!(
-                    scoped || config
-                        .acquisition
-                        .permits_evidenced_stop(&crate::acquisition::PreservedStop {source,address,attempts:*attempts,cursor,detail:detail.as_deref(),no_remote_evidence:*no_remote_evidence})?,
-                    "{} has a blocked page requiring human review: checkpoint {checkpoint}, URL {address}",
-                    source.as_str(),
-                );
-                Ok(())
-            }).await
-    }).await
 }
 
 async fn export_records(database: &Database, config: &Config, output: &Path) -> Result<()> {

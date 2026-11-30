@@ -2,9 +2,10 @@ use anyhow::Result;
 
 use crate::{config::Config, database::Database};
 
-pub(crate) async fn check_stops(database: &Database, config: &Config) -> Result<()> {
-    super::check_source_stops(database, config).await
-}
+mod access_stops;
+
+pub use access_stops::StateAccessStop;
+pub(crate) use access_stops::check_stops;
 
 pub async fn bootstrap(database: &Database, config: &Config) -> Result<()> {
     check_stops(database, config).await?;

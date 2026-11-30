@@ -29,6 +29,8 @@ pub enum AcquisitionPolicy {
         collect_contacts: bool,
         #[serde(default)]
         profile_coverage_only: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        continue_on_state_access_stop: bool,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         reviewed_legacy_failures: Vec<ReviewedLegacyFailure>,
     },
@@ -113,6 +115,16 @@ impl AcquisitionPolicy {
             self,
             Self::PublicResults {
                 profile_coverage_only: true,
+                ..
+            }
+        )
+    }
+
+    pub(crate) const fn continue_on_state_access_stop(&self) -> bool {
+        matches!(
+            self,
+            Self::PublicResults {
+                continue_on_state_access_stop: true,
                 ..
             }
         )

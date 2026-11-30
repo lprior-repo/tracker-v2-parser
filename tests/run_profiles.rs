@@ -14,6 +14,9 @@ fn configured_run_profiles_keep_scope_and_future_cohorts_in_data() -> Result<()>
         (&[2028][..], 2026)
     );
     assert_eq!(others.graduation_years, [2028]);
+    let acquisition = serde_json::to_value(&others.acquisition)?;
+    assert_eq!(acquisition["continue_on_state_access_stop"], true);
+    assert_eq!(acquisition["collect_contacts"], false);
     others.graduation_years = vec![2029, 2028, 2029];
     others.validate()?;
     assert_eq!(others.graduation_years, [2028, 2029]);

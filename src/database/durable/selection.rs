@@ -27,13 +27,21 @@ impl Database {
         now_ms: i64,
         owned: &[i64],
     ) -> Result<Option<Job>> {
-        self.next_durable_page_scheduled(config, scope, now_ms, owned, Scheduling::Resume)
-            .await
+        self.next_durable_page_scheduled(
+            config,
+            &config.states,
+            scope,
+            now_ms,
+            owned,
+            Scheduling::Resume,
+        )
+        .await
     }
 
     pub(crate) async fn next_durable_page_scheduled(
         &self,
         config: &Config,
+        states: &[String],
         scope: &PageScope,
         now_ms: i64,
         owned: &[i64],
@@ -60,7 +68,7 @@ impl Database {
                     Some(source),
                     config.limits.max_attempts,
                     JobClass::Bulk,
-                    &config.states,
+                    states,
                     &config.graduation_years,
                     Some(super::super::queue::DurableSelection {
                         generation: &scope.run_generation,
@@ -81,7 +89,7 @@ impl Database {
                     .profile_coverage_candidate(
                         Some(source),
                         config.limits.max_attempts,
-                        &config.states,
+                        states,
                         &config.graduation_years,
                         config.acquisition.includes_contacts(),
                         super::super::profile_coverage::CoverageMode::Durable {
@@ -101,7 +109,7 @@ impl Database {
                     Some(source),
                     config.limits.max_attempts,
                     JobClass::Profile,
-                    &config.states,
+                    states,
                     &config.graduation_years,
                     Some(super::super::queue::DurableSelection {
                         generation: &scope.run_generation,

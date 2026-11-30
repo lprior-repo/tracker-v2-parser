@@ -33,4 +33,5 @@ per_athlete_sheets = false
 [acquisition]
 mode = "public_results"
 profile_coverage_only = false
-collect_contacts = true
+collect_contacts = false
+continue_on_state_access_stop = true

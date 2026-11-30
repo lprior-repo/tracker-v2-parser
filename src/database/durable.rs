@@ -118,8 +118,21 @@ impl Database {
     }
 
     pub async fn durable_due(&self, generation: &str) -> Result<Option<i64>> {
-        sqlx::query_scalar("SELECT min(retry_at_ms) FROM durable_page_operations WHERE run_generation=$1 AND state='deferred'")
-            .bind(generation).fetch_one(&self.pool).await.context("reading deferred page wakeup")
+        self.durable_due_outside_states(generation, &[]).await
+    }
+
+    pub(crate) async fn durable_due_outside_states(
+        &self,
+        generation: &str,
+        stopped_states: &[&str],
+    ) -> Result<Option<i64>> {
+        sqlx::query_scalar("SELECT min(d.retry_at_ms) FROM durable_page_operations d JOIN scrape_pages p ON p.id=d.page_id
+            WHERE d.run_generation=$1 AND d.state='deferred'
+              AND NOT EXISTS (SELECT 1 FROM unnest($2::text[]) AS stop(state) WHERE stop.state IN (
+                  upper(btrim(coalesce(p.cursor->'context'->>'acquisition_state',p.cursor->'context'->>'state'))),
+                  upper(substring(p.url FROM '(?i)^https?://([a-z]{2})[.]milesplit[.]com(?:[:/?#]|$)'))
+              ))")
+            .bind(generation).bind(stopped_states).fetch_one(&self.pool).await.context("reading deferred page wakeup")
     }
 }
 
