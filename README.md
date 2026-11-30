@@ -74,6 +74,13 @@ Graduation-year filtering skips athlete-profile checkpoints already known to
 belong to another cohort without changing their saved status or attempts.
 Profiles with unknown graduation years remain eligible for discovery.
 
+On November 30, 2026, the operator reported that MileSplit granted permission to
+collect Class of 2028 results. The approved access method and any conditions of
+the grant have yet to be documented.
+
+The worker recorded HTTP 403 access denials for Colorado, Illinois, Iowa,
+Michigan, Minnesota, and Wisconsin. Treat those records as access stops and use
+the access method or results export that MileSplit provides for the campaign.
 
 Scraping uses bounded attempts and checkpoints; access challenges require human
 handling. MileSplit requests matching the observed robots exclusions
