@@ -9,6 +9,7 @@ fileGroups:
     - '.cargo/**/*.toml'
     - 'src/**/*'
     - 'tests/**/*'
+    - 'benches/**/*'
     - 'fixtures/**/*'
     - 'examples/**/*'
     - '*.rs'
@@ -29,7 +30,7 @@ tasks:
       - '@group(rustInputs)'
     options: &qualityOptions
       shell: false
-      cache: false
+      cache: true
       runInCI: true
       mutex: rust-build
   check:
@@ -46,7 +47,11 @@ tasks:
     command: 'cargo test --workspace --all-features --locked'
     toolchains: [system]
     inputs: *rustInputs
-    options: *qualityOptions
+    options:
+      shell: false
+      cache: false
+      runInCI: true
+      mutex: rust-build
   build:
     command: 'cargo build --workspace --release --all-features --locked'
     toolchains: [system]
@@ -54,14 +59,26 @@ tasks:
     outputs:
       - 'target/release/track-scrapper-v2'
       - 'target/release/native-ops'
-    options: *qualityOptions
+    options:
+      shell: false
+      cache: true
+      runInCI: false
+      mutex: rust-build
+  release:
+    deps: [build]
+    options:
+      runInCI: false
   doc:
     command: 'cargo doc --workspace --all-features --no-deps --locked'
     toolchains: [system]
     env:
       RUSTDOCFLAGS: '-D warnings'
     inputs: *rustInputs
-    options: *qualityOptions
+    options:
+      shell: false
+      cache: false
+      runInCI: true
+      mutex: rust-build
   ci-source:
     deps: [fmt, check, lint-src]
     options:

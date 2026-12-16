@@ -1,6 +1,6 @@
 projects:
   pipeline: '.'
-versionConstraint: '=2.2.4'
+versionConstraint: '=2.6.10'
 telemetry: false
 hasher:
   optimization: accuracy
@@ -14,3 +14,17 @@ vcs:
   client: git
   provider: github
   defaultBranch: main
+experiments:
+  casOutputsCache: true
+cache:
+  unstable_sharedWorktreeCache: true
+  cas:
+    maxSize: '1gib'
+    verifyIntegrity: true
+remote:
+  host: 'grpc://127.0.0.1:9092'
+  cache:
+    instanceName: track-scrapper-v2
+    compression: zstd
+    verifyIntegrity: true
+    localReadOnly: false
