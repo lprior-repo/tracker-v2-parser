@@ -233,6 +233,8 @@ fn request_interval(target: &Target, rps: f64) -> Result<Duration> {
         } else {
             0.2
         }
+    } else if target.source == Source::AthleticNet {
+        1.0
     } else {
         3.0
     };
@@ -349,6 +351,8 @@ pub(crate) fn denied_body(capture: &Capture) -> bool {
         "verify you are human",
         "checking your browser",
         "captcha challenge",
+        "please wait and try again",
+        "the servers have been running too fast and are out of breath",
         "<title>access denied",
         "<title>just a moment",
         "sign in to continue",
@@ -440,6 +444,18 @@ mod tests {
     }
 
     #[test]
+    fn given_athletic_wait_page_when_http_ok_then_stop_without_retry() {
+        let mut capture = contact_capture(
+            "https://www.athletic.net/TrackAndField/rankings/list/1",
+            200,
+        );
+        capture.body = b"<h4>Please Wait And Try Again</h4>".to_vec();
+        let failure = super::prepare_response(PageKind::Directory, capture).expect_err("Wait page");
+        assert!(failure.is_blocked());
+        assert!(!failure.is_retryable());
+    }
+
+    #[test]
     fn access_stop_urls_require_complete_path_segments() {
         assert!(super::denied_url(
             "https://example.com/account/LOGIN?next=/"
@@ -474,6 +490,20 @@ mod pacing_tests {
             request_interval(&target, 8.0)?,
             Duration::from_secs_f64(1.0 / 3.0)
         );
+        Ok(())
+    }
+
+    #[test]
+    fn given_athletic_target_when_higher_rate_requested_then_the_wire_interval_is_capped()
+    -> Result<()> {
+        let t = Target::get(
+            Source::AthleticNet,
+            PageKind::Directory,
+            "https://www.athletic.net/".into(),
+            Default::default(),
+        );
+        assert_eq!(request_interval(&t, 3.0)?, Duration::from_secs(1));
+        assert_eq!(request_interval(&t, 0.08)?, Duration::from_millis(12500));
         Ok(())
     }
 

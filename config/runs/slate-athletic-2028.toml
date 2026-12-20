@@ -1,0 +1,34 @@
+states = [
+    "AK", "HI", "DC", "AL", "AZ", "AR", "CA", "CO", "CT", "DE", "FL", "GA", "ID", "IL", "IN",
+    "IA", "KS", "KY", "LA", "ME", "MD", "MA", "MI", "MN", "MS", "MO", "MT",
+    "NE", "NV", "NH", "NJ", "NM", "NY", "NC", "ND", "OH", "OK", "OR", "PA",
+    "RI", "SC", "SD", "TN", "TX", "UT", "VT", "VA", "WA", "WV", "WI", "WY"
+]
+graduation_years = [2028]
+season = 2026
+athletic_seasons = [2025, 2026]
+
+[limits]
+requests_per_second = 0.08
+max_attempts = 1
+max_pages = 100000
+concurrency = 1
+
+[sources.athleticnet]
+enabled = true
+transport = "browser"
+
+[sources.milesplit]
+enabled = false
+transport = "http"
+
+[acquisition]
+mode = "public_results"
+collect_contacts = false
+continue_on_state_access_stop = false
+
+[export]
+name = "slate-athletic-2028"
+layout = "single_sheet"
+rows_per_file = 1000000
+per_athlete_sheets = false

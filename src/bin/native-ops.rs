@@ -2,7 +2,7 @@
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
-use track_scrapper_v2::native_ops::{migration, recovery, resources, worker};
+use track_scrapper_v2::native_ops::{migration, recovery, resources, slate, worker};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -23,6 +23,9 @@ enum Command {
         command: migration::MigrationCommand,
     },
     Recovery(recovery::RecoveryArgs),
+    SlateReconcile(slate::SlateReconcileArgs),
+    SlateAthletic(slate::athletic::Args),
+    AthleticBrowser(slate::athletic::browser::Args),
     Resources {
         #[command(subcommand)]
         command: resources::ResourceCommand,
@@ -36,6 +39,9 @@ async fn main() -> Result<()> {
         Command::WorkerLaunch(args) => worker::run_launch(args).await,
         Command::Migration { command } => migration::run(command).await,
         Command::Recovery(args) => Box::pin(recovery::run(args)).await,
+        Command::SlateReconcile(args) => slate::run(&args),
+        Command::AthleticBrowser(args) => Box::pin(slate::athletic::browser::run(args)).await,
+        Command::SlateAthletic(args) => slate::athletic::run(&args).await,
         Command::Resources { command } => resources::run(command).await,
     }
 }

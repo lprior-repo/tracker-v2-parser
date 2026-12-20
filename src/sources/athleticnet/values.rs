@@ -134,7 +134,7 @@ pub(super) fn name(row: &Value) -> Option<String> {
     public_name(&name).then_some(name)
 }
 
-pub(super) fn public_name(name: &str) -> bool {
+pub fn public_name(name: &str) -> bool {
     !name.trim().is_empty() && !name.contains(['<', '*', '•'])
 }
 

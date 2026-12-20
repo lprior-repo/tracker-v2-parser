@@ -1160,3 +1160,221 @@ Published blobs are never recompressed or replaced. Artifact references, native
 requests, source rules and acquisition budgets remain unchanged; older workers
 can read the same logical bytes through the filesystem. Other platforms and
 small or incompressible bodies retain raw publication.
+
+### Compare a Slate Excel export against Athletic.net locally
+
+The `native-ops slate-athletic` command reads the `Export` sheet. It needs
+`Person First`, `Person Last`, `Schools Name` and
+`Address Mailing / Permanent Region`. Sport may be blank. It never starts
+a crawl, modifies the input or submits student information. Select a new
+output path. The command reopens the staged workbook and checks the result
+cells and summaries before publishing.
+
+```sh
+native-ops slate-athletic --workbook "$SLATE" --graduation-year 2028 \
+  --captures "$CAPTURES" --xc-races "$XC_ARCHIVE" --output "$NEW_XLSX"
+```
+
+The capture directory holds saved outdoor team directories, track batches
+and `slate-browser-rankings.ndjson`. The optional XC archive contains
+`five-state-results.json` and its checksum-verified files. For additional
+stored individual marks from this tool, add `--pg-socket DIR --pg-database NAME`
+and optionally `--pg-port PORT`. This uses a read-only local PostgreSQL
+connection and filters by cohort. The only bound query parameter is the
+graduation year. Contact fields are excluded.
+
+A fresh comparison uses normalized name, school, state, published class
+evidence and athlete and team IDs. Raw school labels can miss aliases.
+A single appearance of a school in a ranking establishes only partial
+coverage. Conflicting IDs, teams or duplicate Slate rows require review.
+No match in checked sources (partial) refers only to the saved sources.
+Not searched means no usable school-specific comparison. Neither outcome
+rules out participation. For a different class, supply its graduation year
+and corresponding saved evidence. Run again with a new output path after
+new sources arrive.
+
+For the existing 2028 reviewed snapshot, add `--reviewed DIR` containing
+`after.json` and `proof.json`. This mode preserves the audited school
+crosswalk and statuses, validates the exact input hash and source rows,
+and checks each matched identity against saved observations. It is a replay
+of that snapshot by default. Add `--refresh` to compare all rows again
+and flag conflicts, including multiple teams or inconsistent grades.
+This conservative pass keeps previously ambiguous rows under review. It
+requires an established campus and team link before promoting a new match.
+Keep all inputs, local checkpoints and results outside Git.
+
+### All-class inventory and local Restate
+
+`--inventory` adds a second workbook. The graduation year selects the Slate
+cohort. Other high school classes are kept in the inventory. The first tabs
+list the requested class, the other classes follow, and Review lists IDs
+with unknown or conflicting class evidence. Each tab holds up to 100,000 IDs.
+Each ID has one example per observed sport. Repeated performances and
+transfers may refer to the same ID. Only the verified matches get Slate row
+numbers. Empty sport cells indicate missing evidence. Sources lists unique
+URLs, including incomplete race captures. A profile URL covering several
+seasons is counted once. School records with historical display grades need
+explicit `grade_basis: season` or other dated evidence. The legacy 2026
+track record archive uses its captured grade. Rankings use season plus 12
+minus grade for track, and season plus 13 minus grade for XC.
+
+Use a dedicated loopback Restate instance for this local operation. Supply
+the project's existing local PostgreSQL environment file. The worker reads
+the configured URL inside the process. Do not put credentials or workbook
+contents in Restate requests. Use new destinations for a new run.
+
+```sh
+native-ops slate-athletic --workbook "$SLATE" --graduation-year 2028 \
+  --captures "$CAPTURES" --xc-races "$XC_ARCHIVE" --reviewed "$REVIEW" \
+  --refresh --inventory "$INVENTORY_XLSX" --output "$NEW_XLSX" \
+  --project-env "$LOCAL_ENV" --restate-listen-port 26747
+```
+
+Register once on the dedicated instance. Set ADMIN and INGRESS to the
+local Restate URLs and RUN_KEY to a unique ID for the input snapshot.
+Use the same key to retrieve the same receipt.
+
+```sh
+curl --noproxy '*' -fsS "$ADMIN/deployments" -H 'content-type: application/json' \
+  -d '{"uri":"http://127.0.0.1:26747"}'
+curl --noproxy '*' -fsS "$INGRESS/SlateInventory/reconcile" \
+  -H "idempotency-key: $RUN_KEY" -H 'content-type: application/json' \
+  -d '"local-checkpoints"'
+```
+
+Check for a successful receipt before delivering either output. Files can
+exist after a failed database transaction. The service verifies both files
+and writes a single PostgreSQL transaction to `slate_athletic.runs`,
+`profiles`, `decisions` and `pages` in the existing application database.
+Filter every table by the returned run_id. Staging keeps candidates separate
+from canonical athletes. The decisions table uses row IDs and omits Slate
+contact data. The local worker does not acquire new pages. The separate
+`--pg-socket` mode reads preexisting cohort marks for fresh comparisons.
+
+The durable collector accepts a deduplicated `athletic_seasons` list for
+Athletic.net browser results. It requires one attempt, one in flight and
+at most 1 RPS. Configure only seasons supported by the provider.
+`config/runs/slate-athletic-2028.toml` covers 50 states and D.C. and
+the two ranking seasons found in the local archive at 0.08 RPS.
+The additional `config/runs/athletic-high-school-2025-2026.toml` template
+covers all high school classes for these two seasons. For more published
+seasons, extend both arrays. Include every graduation year from the first
+season through the last season plus four, accounting for fall XC.
+Each season seeds indoor and outdoor navigation. Team discovery includes
+XC. It cannot establish
+exhaustive historical coverage. The native collector isolates its browser
+and does not inherit a personal Chrome login. Do not start public collection
+for signed-in-only work. Stop on access limits, challenges or the Athletic.net
+wait screen. No automatic restart or scheduling is included.
+
+### National ranking lists and receipt audits
+
+Run the Rust planner against the existing captures. It performs no provider
+requests. Discovery covers grades 9 through 12 for boys and girls in each
+listed season. The admissions workbook still uses the requested graduation year.
+Use the Rust examples with the local project environment file to audit progress.
+
+```sh
+cargo run --example athletic_coverage_gaps -- "$LOCAL_ENV" > coverage.json
+cargo run --example athletic_event_evidence -- "$LOCAL_ENV" "$CAPTURES" check
+cargo run --example slate_receipt_audit -- "$LOCAL_ENV" "$CAPTURES"
+```
+
+The coverage report separates known pages, saved pages and unresolved menu
+entries. A gap-free sequence can still have an undiscovered next page.
+The evidence check rolls back its transaction. After reviewing the proposed
+changes, use `apply` to record unambiguous standard event routes from archived
+national ranking headings. This does not mark pending pages as saved.
+
+The national_class_results view covers signed browser receipts. It uses
+national grade-filtered rankings first, then team records with dated grade
+evidence and activity for gaps in the same athlete, discipline and season.
+Ungraded rosters remain raw evidence. The separate 2028 Slate matching job
+still targets its own admissions class.
+
+The 172 published distance
+values include unusual and zero distances. All are candidates. A menu entry
+alone does not prove a result exists in any particular season.
+
+The attached worker can inventory the existing signed ranking controls with
+`athletic-browser --read-directories --attach-chrome` and the normal arguments.
+The Rust planner uses the distance values in `athletic-us-hs-xc.json`, the
+track labels in `athletic-us-hs-track.json` and the published national division
+IDs. For track, the selector supplies text labels. The planner stores one
+`ranking_menu` job per discipline, group and label. The `ranking_targets`
+view expands these to season, division, sex and grade. These targets overlap
+the direct URLs. Never add the two counts to estimate unique results.
+
+After the last page of a signed track list, the worker reuses its tab to
+select the pending controls for the discipline, one Restate step at a time.
+A matching heading, active group, national division, sex, grade and valid
+URL are required before the worker expands a route across seasons. A missing
+route is marked for review. Access failures stop the queue. Fresh observed
+groups preserve eventType. The 2026 outdoor selector is the initial label
+source. Check seasonal variations and group availability before claiming
+complete coverage.
+
+### Normal Chrome and monitored browser batches
+
+Use the existing signed LPrior11 page 79 and an already enabled Chrome connection.
+The worker waits up to 24 hours for Chrome approval, rejects separate profiles and locks the captures directory. Serial mode uses two seconds between releases. For the approved parallel run append `--approved-rps 10 --approved-in-flight 20`. All tabs share one request clock that ramps from 2 to 5 and then 10 requests per second. A stop on any tab stops dispatch across the pool. Leave access holds in place until reviewed.
+
+```sh
+native-ops athletic-browser --attach-chrome --project-env "$LOCAL_ENV" --captures "$CAPTURES" --port 26801
+```
+
+Use the registered loopback AthleticSignedBrowser service. Start with collect
+input 1 and a unique idempotency key. Inspect the receipt before another batch.
+A 403, challenge, authentication failure, Retry-After or rate limit stops dispatch.
+Keep the worker under observation. Never run a second collector alongside it.
+
+For discovery run the athletic_national_rankings example with plan, the project
+environment path and the captures directory. After checking the new URL count,
+use enqueue with the same paths and that count. This includes grades 9 through
+12 for every listed division, restores untouched pages deferred by the former
+2027–2030 filter, and keeps saved receipts. Menu combinations are discovery
+targets. They do not establish that results exist.
+
+### Rust-only Slate acquisition and coverage
+
+The Rust-only path uses the existing SlateInventory service. Its public_page
+handler accepts the JSON string "one-public-page" via loopback Restate. Use a
+stable idempotency key per requested page. This handler shares the PostgreSQL
+reservation with the browser queue. It takes only a pending ranking page, waits
+12.5 seconds, sends one unauthenticated HTTPS GET with no redirect or retry and
+requires the expected page number and actual result rows in the HTML.
+It cannot run a JavaScript application or reuse a Chrome session. A missing
+table, login, access challenge, Retry-After or non-200 response stops dispatch.
+The phase stays stopped pending review, including after restarts. Preserve
+running reservations after interruption until files and receipts are reconciled.
+Never automatically reset an access hold. The browser command requires --attach-chrome.
+
+The US high school selectors observed on 2026-12-17 are recorded in
+`config/runs/athletic-us-hs-divisions.json`. Each reconciliation adds missing
+sport, season, division and sex combinations to `slate_athletic.season_discovery`
+without replacing earlier work. They still require event directories. These
+entries are separate from URL jobs, and do not prove that any result exists.
+The Seasons and Event coverage tabs distinguish available filters from saved
+evidence. Observations and profile counts overlap across sources. Marks uses
+the athlete ID and public result URL, falling back to the source URL when a
+result link was absent. An appearance on a roster or list does not create a mark.
+
+For an authorized bulk export, the local reconciliation accepts a normalized
+UTF-8 CSV via `--bulk-csv "$LOCAL_FILE"`. This is the import contract of this
+project. It does not assume a particular vendor download format. Use these
+columns in order and one individual result per record.
+
+```csv
+athlete_id,name,team_id,school,state,sport,season,grade,division,event,mark,result_url
+```
+
+Use numeric provider IDs, two-letter US state, Outdoor, Indoor or XC, integer
+season and grade 9 through 12, Boys or Girls, and a canonical public
+https://www.athletic.net/result/ link without query parameters. Invalid rows
+are reported by record number. Exact duplicates count once. Conflicting rows
+for one result URL interrupt publishing so the conflicting evidence can be
+reviewed. Keep input files immutable and provide a new operation key and new
+workbook paths on refresh. Use the archived inputs plus the complete current
+bulk file on each new reconciliation. The 2028 proof file is tied to its exact
+source hash. For 2029 use a new Slate workbook and graduation year without the
+2028 reviewed snapshot. The same comparison and export code applies.

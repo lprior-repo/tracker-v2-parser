@@ -113,6 +113,8 @@ pub struct Config {
     pub states: Vec<String>,
     pub graduation_years: Vec<i32>,
     pub season: i32,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub athletic_seasons: Vec<i32>,
     pub limits: Limits,
     pub sources: Sources,
     pub export: ExportSettings,
@@ -126,6 +128,7 @@ impl Default for Config {
             states: LOWER_48.iter().map(|state| (*state).to_owned()).collect(),
             graduation_years: vec![2027],
             season: 2026,
+            athletic_seasons: Vec::new(),
             limits: Limits::default(),
             sources: Sources::default(),
             export: ExportSettings::default(),
@@ -153,6 +156,30 @@ impl Config {
         self.export.validated_name()?;
         self.acquisition.validate()?;
         self.validate_limits()?;
+        if !self.athletic_seasons.is_empty() {
+            ensure!(
+                self.sources.athleticnet.enabled
+                    && !self.sources.milesplit.enabled
+                    && self.sources.athleticnet.transport == TransportMode::Browser
+                    && !self.acquisition.includes_contacts(),
+                "Multiple seasons require Athletic.net browser results only"
+            );
+            ensure!(
+                self.limits.requests_per_second <= 1.0
+                    && self.limits.max_attempts == 1
+                    && self.limits.concurrency == 1,
+                "Athletic.net season collection requires one attempt, one in flight and at most 1 RPS"
+            );
+            ensure!(
+                self.athletic_seasons
+                    .iter()
+                    .all(|year| (1900..=2200).contains(year))
+                    && self.athletic_seasons.contains(&self.season),
+                "Include the configured season and valid Athletic.net years"
+            );
+            self.athletic_seasons.sort_unstable();
+            self.athletic_seasons.dedup();
+        }
         ensure!(
             !self.export.review_sheet
                 || self.export.layout == crate::export::ExportLayout::SingleSheet,
@@ -178,10 +205,11 @@ impl Config {
             .collect::<Vec<_>>();
         ensure!(
             !states.is_empty()
-                && states
-                    .iter()
-                    .all(|state| LOWER_48.contains(&state.as_str())),
-            "states must be a nonempty subset of the lower 48"
+                && states.iter().all(|state| LOWER_48.contains(&state.as_str())
+                    || (self.sources.athleticnet.enabled
+                        && !self.sources.milesplit.enabled
+                        && matches!(state.as_str(), "AK" | "HI" | "DC"))),
+            "states must be US state codes. AK, HI and DC require Athletic.net only"
         );
         ensure!(
             !self.graduation_years.is_empty()
