@@ -428,6 +428,34 @@ const CHROME8559: &str = r"WITH expected(url,amount,detail) AS (VALUES
 )
 UPDATE slate_athletic.browser_pages SET status='pending',started=NULL,finished=NULL,attempts=0,reason=NULL
 WHERE url IN (SELECT url FROM archived)";
+const CHROME8897: &str = r"WITH expected(url,amount,detail) AS (VALUES
+('https://www.athletic.net/TrackAndField/rankings/list/168416/f/100m?grades=10&page=409',2,'Chrome canceled an unanswered pagination XHR'),
+('https://www.athletic.net/TrackAndField/rankings/list/157372/f/lj?grades=9&page=151',3,'Concurrent dispatch stopped'),
+('https://www.athletic.net/CrossCountry/rankings/list/80089/f/5000?grades=12&page=222',0,'Concurrent dispatch stopped'),
+('https://www.athletic.net/CrossCountry/rankings/list/85948/m/5000?grades=10&page=409',0,'Concurrent dispatch stopped'),
+('https://www.athletic.net/CrossCountry/rankings/list/85948/m/5000?grades=12&page=383',0,'Concurrent dispatch stopped'),
+('https://www.athletic.net/TrackAndField/rankings/list/157372/f/100m?grades=9&page=251',2,'Concurrent dispatch stopped'),
+('https://www.athletic.net/TrackAndField/rankings/list/168416/m/800m?grades=10&page=317',3,'Concurrent dispatch stopped'),
+('https://www.athletic.net/TrackAndField/rankings/list/157372/f/800m?grades=12',66,'Concurrent dispatch stopped'),
+('https://www.athletic.net/TrackAndField/rankings/list/157372/f/lj?grades=11',66,'Concurrent dispatch stopped'),
+('https://www.athletic.net/TrackAndField/rankings/list/157372/f/lj?grades=12',67,'Concurrent dispatch stopped'),
+('https://www.athletic.net/CrossCountry/rankings/list/80089/m/5000?grades=12&page=184',1,'Concurrent dispatch stopped'),
+('https://www.athletic.net/CrossCountry/rankings/list/85948/m/5000?grades=9&page=345',0,'Concurrent dispatch stopped'),
+('https://www.athletic.net/TrackAndField/rankings/list/157372/f/100m?grades=10&page=228',2,'Concurrent dispatch stopped'),
+('https://www.athletic.net/TrackAndField/rankings/list/157372/f/100m?grades=11&page=140',2,'Concurrent dispatch stopped'),
+('https://www.athletic.net/TrackAndField/rankings/list/157372/f/800m?grades=11&page=22',2,'Concurrent dispatch stopped'),
+('https://www.athletic.net/TrackAndField/rankings/list/157372/m/100m?grades=9&page=75',4,'Concurrent dispatch stopped')
+), prior AS (
+ SELECT p.* FROM slate_athletic.browser_pages p JOIN expected e USING(url)
+ WHERE p.status='blocked' AND p.reason=e.detail AND p.receipt IS NULL AND p.attempts=1
+ AND p.requests=e.amount AND p.finished BETWEEN timestamptz '2026-12-20 15:51:07+00' AND timestamptz '2026-12-20 15:51:08+00'
+ AND slate_athletic.class_eligible(p.url) FOR UPDATE OF p
+), archived AS (
+ INSERT INTO slate_athletic.reviewed_pagination_stop(url,prior_attempt) SELECT url,to_jsonb(prior) FROM prior
+ WHERE (SELECT count(*) FROM prior)=16 ON CONFLICT DO NOTHING RETURNING url
+)
+UPDATE slate_athletic.browser_pages SET status='pending',started=NULL,finished=NULL,attempts=0,reason=NULL
+WHERE url IN (SELECT url FROM archived)";
 fn applying(mode: Option<&str>) -> bool {
     matches!(
         mode,
@@ -447,6 +475,7 @@ fn applying(mode: Option<&str>) -> bool {
                 | "resume-reviewed-track21"
                 | "resume-reviewed-7310"
                 | "resume-reviewed-8559"
+                | "resume-reviewed-8897"
         )
     )
 }
@@ -470,6 +499,7 @@ async fn main() -> Result<()> {
     let mode = std::env::args().nth(2);
     let apply = applying(mode.as_deref());
     let (saved, held, query) = match mode.as_deref() {
+        Some("check-reviewed-8897" | "resume-reviewed-8897") => (8897, 16, CHROME8897),
         Some("check-reviewed-8559" | "resume-reviewed-8559") => (8559, 12, CHROME8559),
         Some("check-reviewed-7310" | "resume-reviewed-7310") => (7310, 19, CHROME7310),
         Some("check-reviewed-track21" | "resume-reviewed-track21") => (6324, 8, TRACK21),
@@ -498,7 +528,9 @@ async fn main() -> Result<()> {
         phase == "stopped" && counts == (saved, held, 0),
         "Unexpected queue state"
     );
-    if query == CHROME7310 {
+    if query == CHROME8897 {
+        sqlx::query("CREATE TABLE IF NOT EXISTS slate_athletic.reviewed_pagination_stop(url text PRIMARY KEY, prior_attempt jsonb NOT NULL,archived_at timestamptz NOT NULL DEFAULT now())").execute(&mut *tx).await?;
+    } else if query == CHROME7310 {
         sqlx::query("CREATE TABLE IF NOT EXISTS slate_athletic.reviewed_chrome_stop(url text PRIMARY KEY, prior_attempt jsonb NOT NULL,archived_at timestamptz NOT NULL DEFAULT now())").execute(&mut *tx).await?;
     } else if query == TRACK21 {
         sqlx::query("CREATE TABLE IF NOT EXISTS slate_athletic.reviewed_socket_stop(url text PRIMARY KEY, prior_attempt jsonb NOT NULL,archived_at timestamptz NOT NULL DEFAULT now())").execute(&mut *tx).await?;

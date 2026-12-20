@@ -37,6 +37,27 @@ fn expired_handle_only_accepts_chrome_cancellation() {
     assert!(!expired_handle(403, "Invalid InterceptionId"));
     assert!(!expired_handle(-32602, "Invalid parameters"));
 }
+fn paired_cancellation(pending: &mut Option<CallId>, id: CallId, expired: bool) -> bool {
+    if *pending != Some(id) {
+        return false;
+    }
+    *pending = None;
+    expired
+}
+#[test]
+fn given_interrupted_continue_when_chrome_replies_then_pair_only_one_matching_expiration() {
+    let mut pending = Some(CallId::new(7));
+    assert!(!paired_cancellation(&mut pending, CallId::new(6), true));
+    assert!(paired_cancellation(&mut pending, CallId::new(7), true));
+    assert!(!paired_cancellation(&mut pending, CallId::new(7), true));
+    let mut denied = Some(CallId::new(8));
+    assert!(!paired_cancellation(
+        &mut denied,
+        CallId::new(8),
+        expired_handle(403, "Forbidden")
+    ));
+    assert!(denied.is_none());
+}
 pub(super) fn endpoint(meta: &str) -> Result<String> {
     let mut lines = meta.lines();
     let port = lines.next().context("Missing local port")?.parse::<u16>()?;
@@ -115,6 +136,7 @@ pub(super) struct Profile {
     context: Option<BrowserContextId>,
     gate: Gate,
     navigation: Option<CallId>,
+    interrupted_continue: Option<CallId>,
 }
 const DISABLE_REALTIME: &str = r"(() => {
     for (const name of ['WebSocket','WebTransport']) {
@@ -326,6 +348,7 @@ impl Profile {
                 context: None,
                 gate: Gate::default(),
                 navigation: None,
+                interrupted_continue: None,
             });
         let mut profile = profiles.next().context("No Chrome channels")?;
         if managed {
@@ -351,6 +374,14 @@ impl Profile {
     async fn receive(&mut self) -> Result<Option<Response>> {
         match self.client.receive().await? {
             Message::Response(r) => {
+                let expired = r
+                    .error
+                    .as_ref()
+                    .is_some_and(|e| expired_handle(e.code, &e.message));
+                if paired_cancellation(&mut self.interrupted_continue, r.id, expired) {
+                    eprintln!("Matched Chrome expiry to the previously canceled request");
+                    return Ok(None);
+                }
                 if let Some(error) = r.error {
                     if expired_handle(error.code, &error.message)
                         && self.budget.is_some()
@@ -405,7 +436,12 @@ impl Profile {
     async fn call<C: Command>(&mut self, cmd: C) -> Result<C::Response> {
         let id = self.send(&cmd)?;
         loop {
-            if let Some(r) = self.receive().await?
+            let received = self.receive().await.inspect_err(|e| {
+                if e.is::<CanceledPage>() && cmd.identifier().as_ref() == "Fetch.continueRequest" {
+                    self.interrupted_continue = Some(id);
+                }
+            })?;
+            if let Some(r) = received
                 && r.id == id
             {
                 return C::response_from_value(r.result.context("Missing Chrome result")?)
