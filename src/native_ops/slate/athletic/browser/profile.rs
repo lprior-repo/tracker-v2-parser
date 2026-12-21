@@ -308,8 +308,13 @@ impl Profile {
     }
     pub(super) async fn pool(slots: u8) -> Result<(Self, Vec<Self>)> {
         ensure!((1..=20).contains(&slots), "Invalid Chrome pool size");
-        let file = PathBuf::from(std::env::var_os("HOME").context("No local home")?)
-            .join("Library/Application Support/Google/Chrome/DevToolsActivePort");
+        let file = PathBuf::from(std::env::var_os("HOME").context("No local home")?).join(
+            if cfg!(target_os = "linux") {
+                ".config/google-chrome/DevToolsActivePort"
+            } else {
+                "Library/Application Support/Google/Chrome/DevToolsActivePort"
+            },
+        );
         let info = tokio::fs::symlink_metadata(&file)
             .await
             .context("Chrome debugging is not enabled")?;

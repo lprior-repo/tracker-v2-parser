@@ -386,6 +386,21 @@ syntax outside safely located scripts fails the capture instead of retaining
 partial secrets. Retained evidence is sanitized, not an archival original.
 
 
+Reconcile a local Slate export against retained public MileSplit results:
+
+```sh
+native-ops slate-reconcile --workbook slate.xlsx --source-urls public-raw-urls.txt \
+  --captures public-captures --output slate-reconciliation \
+  --competition-year 2026 --graduation-year 2028
+```
+
+Supply one full raw result URL per line. The capture filename is the lowercase
+SHA-256 of that URL. The command reads the Slate `Export` tab locally and uses
+the scraper's MileSplit result parser. A normalized name and school must identify
+a single Slate row. Duplicate matches and unconfirmed schools appear in the
+review records. Capture and result parsing failures appear in the source flags.
+The output contains the structured comparison and aggregate totals.
+
 Import the published CSV from
 [`rust-athletic-school-addresses`](https://github.com/lprior-repo/rust-athletic-school-addresses)
 using a SHA-256 obtained independently for the exact file:
@@ -1267,6 +1282,174 @@ and does not inherit a personal Chrome login. Do not start public collection
 for signed-in-only work. Stop on access limits, challenges or the Athletic.net
 wait screen. No automatic restart or scheduling is included.
 
+### Dedicated headless rankings worker on macOS
+
+The Rust worker can launch the installed Chrome binary in headless mode.
+It owns a private browser directory at
+`~/Library/Application Support/ScraperV2Native/AthleticRankings`.
+It never opens the personal Chrome profile in this mode. The initial
+sign-in command opens a separate visible Athletic.net window without
+an automation connection. Sign in there and quit that app before starting
+the headless worker. Repeat this step if the provider expires access.
+Browser storage stays under the browser's control.
+
+Run the modes separately. The blank check only tests startup, tab
+controls and shutdown. Stop the previous launcher at a completed batch
+and check that no pages are running before switching collectors.
+
+```sh
+native-ops athletic-browser --project-env "$LOCAL_ENV" --captures "$CAPTURES" --port 26802 --sign-in
+native-ops athletic-browser --project-env "$LOCAL_ENV" --captures "$CAPTURES" --port 26802 --headless --check-browser
+native-ops athletic-browser --project-env "$LOCAL_ENV" --captures "$CAPTURES" --port 26802 --headless --approved-rps "$APPROVED_RPS" --approved-in-flight "$SLOTS"
+```
+
+The live worker checks a signed ranking through the same request clock
+before serving Restate. A failed check leaves PostgreSQL reservations
+untouched. With eight slots, register the ready worker with the dedicated
+local Restate server and use `athletic_resume headless` for 100-entry
+batches. This series has separate idempotency keys. Existing access
+stops and checkpoint verification still apply.
+
+If the first document receives HTTP 403, the worker exits before
+registering with Restate. The queue can still read `ready`. Check the
+worker log and actual invocation history to verify live operation.
+An `HTTP stop` line records the response status, resource category,
+number of releases on the tab, whether signed content was observed,
+and whether the reported headers contained Retry-After or
+WWW-Authenticate. It omits header values and response bodies.
+
+To measure the shared request clock locally, run
+`cargo test --locked --lib given_eight_slots_when_three_batches_follow_warmup_then_hold_one_ten_rps_limit -- --ignored --nocapture`.
+This loopback test uses eight slots with a 500 ms response delay,
+210 warmup requests and three consecutive batches of 100 requests.
+It reports request starts and completions separately, checks the
+rolling one-second maximum across batch boundaries, and makes no
+requests to Athletic.net.
+
+For an offline minimized-window check, set `ATHLETIC_LOCAL_FIXTURE` to
+the verified page 79 capture and run
+`cargo test --locked --lib given_local_chrome_when_minimized_then_read_only_the_saved_ranking -- --ignored --nocapture`.
+Close the dedicated worker first. This test uses a private Chrome
+window and a blank local document. It checks the capture digest,
+renders only row hashes and verifies layout and window state before
+closing Chrome. It does not test sign-in, contact the provider or
+change the collection queue.
+
+### Approved local Chrome connection on macOS
+
+Use the normal Chrome instance with the reviewed Athletic.net page 79 open
+in exactly one LPrior11 tab. Chrome requires the user to enable remote debugging
+in `chrome://inspect/#remote-debugging` and approve the connection. Approval
+applies to the browser instance. Only enable this for a trusted local worker.
+The worker waits up to 24 hours for one connection. It reuses that session
+for the full run and never approves prompts or reconnects automatically.
+The worker uses Chrome's DevToolsActivePort connection metadata on loopback.
+It checks the exact Athletic.net tab for signed access and creates its own
+background tab in that context. It does not launch Chrome, close user tabs,
+read login files, change settings or select a fallback browser.
+
+```sh
+native-ops athletic-browser --attach-chrome --project-env "$LOCAL_ENV" --captures "$CAPTURES" --port 26773
+```
+
+Register that worker once with the dedicated local Restate server. Use the
+existing PostgreSQL queue and capture directory. The driver uses ingress 28097.
+
+```sh
+curl --noproxy '*' -fsS http://127.0.0.1:29097/deployments -H 'Content-Type: application/json' -d '{"uri":"http://127.0.0.1:26773"}'
+cargo run --locked --example athletic_resume -- trial
+cargo run --locked --example athletic_browser_status -- "$LOCAL_ENV" "$WORKER_LOG"
+cargo run --locked --example athletic_resume -- fresh
+cargo run --locked --example athletic_resume -- resume
+```
+
+The optional second status argument points to the current worker's stderr
+log. The report compares release timestamps with the latest PostgreSQL
+reservation. A running page with no release in 60 seconds is marked
+`no_recent_request`. A request can still be in flight. Confirm actual
+progress with new saved receipts, page URLs and rows. The minimum gap
+covers observed worker releases only. The serial status check flags gaps
+below one second. A concurrent worker writes the slot count and minimum
+gap at startup. Use a separate log for each worker. The status report
+counts gaps below the configured minimum in `pacing_violations`. It omits
+per-request latency samples when several tabs share the log.
+The rolling `rps_60s` and `rps_300s` fields are empty until the log
+spans each full window. These rates count browser request releases across
+all slots, including background resources. Use the difference between
+two verified capture totals to measure saved pages over the same period.
+
+The original trial archived the missing-pagination failure and then stopped
+on a redirect. The rendered_trial handler is restricted to that exact reviewed
+checkpoint. It reads the open signed page without navigation, preserves both
+attempts, and requires the 2026 girls grade 10 100 m ranking, page 80
+continuation, 100 source rows and at least 99 distinct school-linked results
+with marks. A receipt tagged open_signed_tab proves parsing only. Check a
+fresh queued page separately before unattended collection. The fresh command
+calls diagnose_xc once for the reviewed XC page 40 access incident. It archives
+the exact previous attempt and requires a fresh signed result with a mark.
+The worker records changes in the access signal and page readiness. A generic
+sign-in link during loading cannot qualify results. Only the signed state
+enables extraction. Explicit sign-in demands, restricted rows, challenges,
+rate limits and password forms stop the worker immediately. A settled unsigned
+page also stops the worker. Status zero is valid only for a browser-local
+static GET redirect matching the active request or a redirect between two
+browser-local static resources. Same-site JavaScript
+redirects remain subject to pacing and HTTP access checks. A script URL
+does not authorize a document redirect. Only a separate same-origin child
+frame using GET can load a second document. New main navigations, login
+frames and challenge frames stop collection. Other external HTTPS child
+documents remain paused until the collection tab closes. The worker never
+dispatches them or uses them as result evidence. A stable signed ranking
+with at least 100 visible rows, a season heading, a mark and a visible next
+page can finish after data requests settle while images are still queued. For visible marks, both legacy HTTP links and
+HTTPS links on www.athletic.net are stored as relative result paths. The
+worker does not visit these links. The worker disables real-time sockets only in the
+collection tab and stops on any WebSocket handshake. It removes canceled
+requests from the waiting queue, prioritizes browser preflight and same-origin
+data requests, and spaces releases from the browser acknowledgment. When
+waiting, it reports request type, queue length and page readiness every
+30 seconds. The resume driver reuses the verified ranking receipts and checks the
+reviewed boys’ page 26 grade incident before taking the next job. Individual
+ranking rows without matching grade evidence are excluded from results
+and recorded in grade_reviews with a row number, provider ID and reason.
+An entirely unqualified page still stops collection. Each subsequent
+one-page call has a distinct stable key and requires a saved trial in PostgreSQL.
+Stop for review on a failure or an interrupted reservation. Do not reset holds,
+change keys to retry failures or run a second driver. Restate retains keys
+for 30 days. Check the database before continuing after that interval.
+
+In attached mode the worker reuses one background tab for the exact
+next ranking link. Each continuation uses the visible numeric control and
+requires the intended URL, page number, signed access, changed athlete
+IDs, stable rows and settled data before storage. A branch change closes
+the owned tab. Static images, media, fonts and unrelated third-party scripts
+are canceled locally. The attached worker waits for the previous request to
+finish and for at least 1,050 ms after its release acknowledgment, preserving
+this deadline across pagination. A fresh tab waits at least 1,050 ms.
+The separate standalone mode retains its 1.5 s and 12.5 s delays.
+
+The reviewed XC page 185 incident is isolated to the recorded timestamps,
+reason, request counts and page 184 continuation. The reservation archives
+the prior failed attempt. The WebSocket stop remains active. After registering
+the attached worker, run the following modes sequentially on the dedicated
+local Restate server. The second mode reuses the trial receipt. It uses new
+keys for subsequent jobs, preserving the historical stopped response.
+
+```sh
+cargo run --locked --example athletic_resume -- warm-trial
+cargo run --locked --example athletic_resume -- warm
+```
+
+Supply the active worker log to the status tool. Warm page reservations
+can be closer together than the old standalone page delay. Check wire
+spacing, saved rows, warm requests and blocked jobs separately.
+The gate covers HTTP and HTTPS, including static redirects. Chrome
+loads its own extension and inline data resources locally. The collection
+tab holds Firestore real-time listen streams in the queue until the tab
+closes. Browser sign-in and result requests still go through the gate.
+Retry-After, HTTP access challenges, unexpected navigation, loss of
+signed access and timeouts stop dispatch. Turn off remote debugging after use.
+
 ### National ranking lists and receipt audits
 
 Run the Rust planner against the existing captures. It performs no provider
@@ -1312,7 +1495,368 @@ URL are required before the worker expands a route across seasons. A missing
 route is marked for review. Access failures stop the queue. Fresh observed
 groups preserve eventType. The 2026 outdoor selector is the initial label
 source. Check seasonal variations and group availability before claiming
-complete coverage.
+complete coverage. The reviewed XC page 91 transport failure uses
+`athletic_resume national` on this deployment. Its prior attempt is archived
+only if the exact timestamps, request count, reason and page 90 continuation
+match. This mode reuses earlier Restate receipts.
+
+The live 20-tab run uses a PostgreSQL trigger to give queued rankings a
+turn between filter checks. Without it, one tab can consume the entire
+batch checking selector options while the other tabs wait. After a
+resolved or review result, the next pending control for that discipline
+stays pending until a ranking page is saved or there are no eligible
+track pages queued for that discipline. This affects only new claims.
+It leaves running work, stored results and access stops unchanged.
+
+The Rust example `athletic_menu_turn` accepts the local environment
+file path followed by `check`, `install` or `remove`. Check runs the
+installation in a transaction and rolls back. Install once per database.
+Remove drops just the scheduling trigger and its function. Revision 32
+already has this rule in its database. Each 200-item launcher receipt
+may contain both ranking pages and directory checks. Count only page
+receipts with a URL when calculating saved pages per second. Review
+unresolved controls separately before claiming coverage.
+
+The subsequent class-scoped run uses `athletic_resume classes` on the
+dedicated local service. The one-time page 260 reservation checks the
+exact reviewed WebSocket failure, timestamps, single request and saved
+page 259 continuation. HTTP access stops remain ineligible. The worker
+retires its owned ranking tab after a saved page once the tab reaches
+11 minutes. It preserves pagination and measures the next navigation as
+a fresh load. The worker still stops on an unpaced handshake.
+
+The Rust launcher can group work on the same local service. At a handoff,
+pause only the previous launcher and keep the worker running. Use
+`athletic_resume batch N` to join single invocation N and start groups
+of eight. Use `athletic_resume batch20 N K` to join group K of that same
+run and start groups of twenty. N and K identify the pending Restate
+invocations, not ranking page numbers. Confirm the pending key and the
+prior saved receipt before switching. Retire the paused launcher once
+the new launcher has received the matching receipt. Never run both loops.
+
+Each group is one local command. By default the browser loads pages serially
+and saves each capture and queue checkpoint before the next page. Monitor
+the worker log for individual pages and the launcher log for complete
+groups. A stop, malformed receipt or truncated reply halts dispatch.
+An explicit empty queue ends the run.
+
+The reviewed page 445 stop uses `athletic_resume xc445`. It checks the
+single unpaced WebSocket attempt, timestamps and saved page 444 continuation,
+archives the failed attempt and requires a saved result before requesting
+groups of twenty. The separately reviewed outdoor 100 m page 80 stop uses
+`athletic_resume track80`. The page 79 continuation is required. The first
+attempt stopped at 14 requests. Chrome canceled an XHR during the next
+attempt. The current recovery key covers that reviewed cancellation after
+34 cumulative requests and checks the archived first attempt. The scheduler
+now prioritizes access checks over ordinary scripts. Other stops need
+separate review.
+The worker reports the WebSocket destination and first initiator category
+when available, without recording a socket URL or call stack.
+
+For an account with permission for concurrent access, the attached
+worker accepts `--approved-rps R` for an integer R from 2 to 10 together
+with `--approved-in-flight N` for two through eight slots. At the 10 RPS
+setting the worker also accepts nine through twenty slots. Choose N within
+the account limit. These flags configure the worker and do not establish
+provider permission. Leave both unset if the higher rate is unconfirmed.
+Use a single registered worker and one launcher for the queue. Allow a
+running group to finish before changing workers. All slots share one connection to
+the signed Chrome context. A new connection can require Chrome approval.
+
+The worker takes ranking continuations first and fills spare slots with
+independent ranking lists in priority order. Team jobs wait until the
+ranking queue clears. PostgreSQL reserves each group under the control
+row lock. A tab that has saved a
+page can immediately reserve its own pending continuation while a peer
+is busy. Every such reservation counts against the original group limit.
+A shared clock spaces intercepted requests across all slots. It uses
+500 ms for the first 60 intervals, at least 200 ms for the next 150,
+and the approved interval afterward. It always respects the requested
+ceiling and rounds the interval up to whole microseconds. The interval
+begins at Chrome acknowledgment. This includes scripts and
+other browser resources. Each page is saved independently. An access stop
+halts new dispatch across the group and a later success cannot clear it.
+Check blocked and running reservations before resuming after any failure.
+The loopback timing test measures request starts under simulated latency.
+Measure live pages and requests separately with the status example.
+
+With six to twenty authorized slots, `athletic_resume pipeline` can submit 100
+pages at once. This gives the worker five groups of twenty to draw from
+before it waits for the last active tab. Capture files and database rows
+are still committed per page. The launcher gets a receipt for the entire
+command. Each tab retains a 500 ms minimum gap and a single outstanding
+request. The serial worker retains its 1050 ms gap. The concurrent
+worker measures the eleven minutes of tab reuse from the first successful
+load. Run only one launcher. Compare complete minutes of pagination after
+startup, as first loads include many script requests.
+
+The status example reports `worker.throughput_60s` and
+`worker.throughput_300s` after a full window of releases. Both measures
+use the PostgreSQL snapshot time. Each window reports request starts from
+the worker log and saved pages from PostgreSQL. The two benchmarks are
+120 starts and 60 saved pages per minute. Check pacing violations as
+well. A window with 119 starts is below the request benchmark even if
+there are no idle slots. The `recent_warm` request count belongs to
+completed pages and can cross the observation window during concurrency.
+Use `worker.rps_60s` and `worker.rps_300s` for the live release rates.
+The two-RPS field remains a comparison to the earlier benchmark.
+For higher rates check `gap_floor_us`, `current_gap_us` and
+`pacing_violations` as well as actual starts in the selected window.
+The `ten_requests_per_second_met` field requires exactly 600 starts
+in 60 seconds or 3,000 starts in 300 seconds. Always check pacing
+violations alongside it. The count covers HTTP releases acknowledged
+by Chrome. A full window also includes any time spent waiting for
+filter results or the slowest tab.
+
+Revision 32 used one approved Chrome connection on port 26792.
+An XHR cancellation on XC page 247 interrupted the fourth group.
+The one-time `athletic_unissued` modes `check-reviewed-xc247` and
+`resume-reviewed-xc247` have already verified and archived the exact
+20 affected attempts after 4,208 saved pages. Revision 33 reused the
+eight-tab worker on port 26790 with the same 10 RPS ceiling. Its
+`athletic_resume xc247` series uses separate 100-item invocation keys.
+
+After two full 100-page groups and three additional saves, Chrome
+canceled an XHR on girls XC page 191. The queue had 4,411 verified
+pages. The replacement worker on port 26793 rechecks the signed
+document before continuing a pending access-related XHR during
+pagination. Chrome events received during the check can withdraw
+a queued request. Active access failures still stop collection.
+The one-time `athletic_unissued` modes `check-reviewed-xc191` and
+`resume-reviewed-xc191` require the eight exact unfinished reservations.
+The launcher `athletic_resume xc191` uses fresh keys for 200-item
+groups across 20 tabs. One running launcher owns the queue.
+
+At 4,758 verified pages Chrome canceled a pagination request on girls
+XC page 212. The one-time `check-reviewed-xc212` and
+`resume-reviewed-xc212` modes matched 20 reservations. The latter
+archived the interrupted attempts before returning them to the queue.
+Revision 35 uses port 26794 and `athletic_resume xc212` with 200 entries
+per group and one shared 10 RPS limit across 20 tabs.
+
+For an access-related XHR canceled by Chrome during pagination, Rust
+discards the render. A single fresh navigation to the expected ranking
+is possible only for an unanswered browser abort without a redirect,
+block or CORS error. The current ranking must still show signed access.
+The new page must pass normal checks and contain different athlete IDs.
+Both attempts share the page budget and deadline. HTTP access errors,
+Retry-After, challenges and failed fresh navigations stop collection.
+
+After 5,185 saves Chrome canceled an XHR on XC page 249 while the
+previous ranking was settling before a click. The worker
+on port 26795 applies the same single-navigation checks to that
+stage on a previously verified tab. It allows 450 ms for Chrome to
+withdraw a pending access check before taking a shared request slot.
+An initial navigation cannot use this recovery. The one-time
+`check-reviewed-xc249` and `resume-reviewed-xc249` modes require
+the exact 13 interrupted reservations. Use `athletic_resume xc249`
+for the corresponding series of 200-entry groups.
+
+After 5,823 saves Chrome canceled an XHR during a fresh load of
+girls track page 344. The worker on port 26796 timestamps each
+pending access XHR and allows 1.8 seconds for Chrome to withdraw it.
+This applies to fresh loads and pagination, including requests arriving
+while waiting for the shared permit. Active failures during fresh
+loads stopped this version. The one-time `check-reviewed-track344`
+and `resume-reviewed-track344` modes validate 17 exact reservations.
+The corresponding series is `athletic_resume track344`.
+
+The second track344 group hit a PostgreSQL lock timeout after 36 pages
+had committed and 13 more captures had reached disk. The shared Rust
+worker uses a separate asynchronous mutex for checkpoint writes and
+continuation claims. The HTTP release clock is independent of this mutex.
+The local `athletic_check_capture_group` example takes the project
+environment path and capture directory and rolls back its transaction.
+The reviewed `reconcile_saved` handler only accepts this incident. It
+checks the exact reservation interval and totals, verifies the 49 files
+against the queue, and commits the missing pages and links together.
+The 13 individual request counts remain unknown. No browser fetch is
+needed to restore these pages. The `dbresume` launcher uses a fixed
+Restate idempotency key for this recovery before starting its own
+sequence of 200-entry groups on the worker registered on port 26797.
+
+Restate records each collection group. Check the phase on each returned
+receipt even when an invocation completed successfully. A terminated
+group can leave individual pages committed in PostgreSQL or captured
+on disk. Compare the journal, database and captures before resuming.
+An access stop requires review. Neither the launcher nor the browser
+worker automatically restarts on application exit.
+
+The next interruption was a canceled XHR on girls track page 356
+after 6,306 saved pages. The `check-reviewed-track356` and
+`resume-reviewed-track356` modes match the 20 affected reservations.
+The `athletic_resume track356` series uses its own keys on port 26798.
+During a single reload of a previously signed ranking, Chrome may
+withdraw one unanswered access XHR. The worker then waits for the
+page to produce both an HTTP 200 access response and an HTTP 200
+same-origin XHR before it accepts a fresh signed ranking. The worker
+does not replay the withdrawn XHR. A second cancellation of that kind,
+an access refusal or a failed verification stops the run.
+
+XC page 449 stopped on the same reservation set during initial
+loading. The `check-reviewed-xc449` and `resume-reviewed-xc449`
+modes preserve a second attempt record and verify cumulative requests.
+The worker on port 26799 uses eight tabs and `athletic_resume xc449`
+uses 100-entry groups. A fresh ranking must have shown signed access
+at the exact expected location within 30 seconds to qualify for the
+same check after a browser cancellation. The required subsequent
+responses, signed result checks and stop conditions still apply.
+
+At 6,324 saved pages the worker stopped on an unpaced WebSocket
+handshake while opening boys’ 100 m page 21. The replacement enables
+page notifications and disables WebSocket and WebTransport in each
+worker-owned tab. It verifies the controls on the blank tab before
+navigation and on the ranking document during collection. A missing
+control or any detected handshake still stops the worker.
+
+The one-time `check-reviewed-track21` and `resume-reviewed-track21`
+modes of `athletic_unissued` validate the eight affected reservations
+against timestamps, reasons, request counts and pagination evidence.
+The second command archives those rows in
+`slate_athletic.reviewed_socket_stop` and puts them first in the queue.
+The worker on port 26801 uses eight tabs. The `athletic_resume track21`
+driver uses distinct Restate keys for batches of up to 100 entries.
+Check each page receipt even when the Restate invocation completes.
+
+The local Rust status report includes the connected PostgreSQL database,
+port, receipt count and last save time. The `slate_athletic.browser_pages`
+table holds the queue and JSONB receipts. The
+`slate_athletic.national_class_results` view selects eligible rankings
+and adds team results for missing athlete, discipline and season combinations.
+
+On December 18 a Chrome XHR cancellation on girls XC page 103 stopped
+eight reservations after 1,250 saves. The `athletic_unissued` example
+accepts the local environment path and `check-cancellation` to validate
+the eight rows and roll back. The one-time `resume-cancellation` command
+archives that exact set in `slate_athletic.canceled_group`, retaining
+the prior request counts in the queue. It verifies the original
+reasons, timestamps, preceding saves and pagination links.
+An explicit browser cancellation of a same-origin pagination XHR can
+wait for the page's own replacement. The worker requires another
+successful same-origin XHR and stable signed results. It does not
+resubmit the canceled request. Access checks and HTTP stops still apply.
+
+The live recovery used the previously approved four-slot worker on port
+26785 with `athletic_resume compact` and 50-page groups. The six-slot
+worker never acquired a page. The reviewed eight-row recovery has been
+applied once. The four-slot log includes its previous run, so select
+the new interval when comparing startup and pagination.
+
+At 1,800 verified pages the four-slot launcher finished its last group.
+Revision 27 on port 26788 uses eight slots with the cancellation
+handling above. Its launcher is `athletic_resume steady` with a separate
+series of 100-page idempotency keys. The old `pipeline` keys include an
+interrupted batch. Keep one active launcher. Compare successive batch
+receipt timestamps against worker releases and count distinct saved
+URLs across groups. Report the first batch separately for startup cost.
+
+Revision 27 saved 300 more pages. Chrome canceled the first XHR of
+batch four on boys XC page 67. The worker recorded no response for that
+request and stopped with seven other reservations still unissued. The
+one-time `check-reviewed-xc67` and `resume-reviewed-xc67` modes of
+`athletic_unissued` verified and archived all eight original attempts.
+They require those exact pages, timestamps, reasons and previous saves.
+The recovery has already run.
+
+Revision 28 on port 26789 uses `athletic_resume settled` for 100-page
+groups. It checks signed access and finishes pending work on the
+previous page before clicking a ranking continuation. Earlier requests
+count against the same global budget. A fresh request must finish
+before the next page can be saved. The worker still stops on access
+failures. Earlier launcher keys refer to their original receipts.
+
+After 2,172 saves, an XHR cancellation on girls XC page 233 stopped
+revision 28. The one-time `check-reviewed-xc233` and
+`resume-reviewed-xc233` modes of `athletic_unissued` checked and
+archived those eight reservations. The transaction has already run.
+Revision 29 on port 26790 uses the account holder's confirmed ceiling
+of 10 requests per second across eight tabs. Its `athletic_resume ramp`
+launcher has its own 100-page key series. Only the worker
+arguments configure the shared budget. Stop on HTTP 401, 403, 407,
+408, 425, 429, any 5xx response or Retry-After. The shared clock covers
+one worker. Avoid concurrent collectors or other account traffic while
+using the full account allowance.
+
+Revision 30 on port 26791 took over after 2,572 verified pages. It uses
+twenty tabs on the same 10 RPS clock. The `athletic_resume twenty`
+launcher requests 200 pages per group and requires all twenty slots.
+The first group includes loading the tabs. Check the rate over later
+groups including their boundary delays. Large groups still save each
+page independently. The application measures the collector's requests.
+Other use of the same account consumes part of its allowance.
+
+During revision 30 Chrome aborted an XHR on boys XC page 252. All
+2,821 saves were verified before recovery. The one-time
+`check-reviewed-xc252` and `resume-reviewed-xc252` modes validated
+and archived 17 unfinished reservations. Revision 31 resumed with
+eight tabs using `athletic_resume xc252`. These keys have already
+been used. An archive retains each attempt and its request count.
+
+The shared transport uses one Chrome connection for up to 20 tabs in
+the verified profile. Each tab has a bounded event queue. Rust matches
+responses by command ID and events by tab session. It waits for 160 ms
+without another tab event before clicking the next page. Any transport
+failure stops collection. The `athletic_resume shared` launcher uses
+a separate series of 200-page invocations for this deployment. Wait
+for the previous invocation to finish before switching launchers.
+Compare the 10 RPS setting against 600 starts in a full minute, and
+check successful page saves separately.
+
+
+The extended loopback test uses the same Rust release clock with limits
+of 8, 12 and 20 slots and two fixed response times. It sends traffic
+only to a local test listener. The attached browser supports up to
+twenty live slots. Run the comparison from the repository root.
+
+```sh
+cargo test --locked --lib given_more_slots_when_latency_changes -- --ignored --nocapture
+```
+
+For a local load test, use a SHA-256 manifest of at least 300 saved
+ranking files, with each entry relative to the capture directory and
+beginning with `./track-batch-signed-`. The replay example accepts only
+5 or 10 starts per second. Its listener is bound to IPv4 loopback and
+returns a fixed response after 500 ms. It reads and checks the matching
+capture locally and writes to a temporary table in local PostgreSQL.
+It rolls back and checks that the table is gone. This measures Rust and
+local storage work without browser rendering or any provider traffic.
+
+```sh
+cargo build --locked --example athletic_local_load
+for rate in 5 10; do
+  /usr/bin/time -l "$CARGO_TARGET_DIR/debug/examples/athletic_local_load" "$LOCAL_ENV" "$CAPTURES" "$MANIFEST" "$rate"
+done
+```
+
+The reviewed December 18 Chrome disconnect left four page reservations
+with zero requests after 877 saves. The `athletic_unissued` example takes
+the local environment path. It rolls back by default. The one-time
+`release-reviewed` argument archives those four original rows and
+returns them to pending only if the exact failure window, reasons, prior
+continuations and queue counts agree. This transaction has already run.
+The dedicated launcher for that deployment is `athletic_resume concurrent`.
+It uses a new series of idempotency keys with groups of twenty. Only the
+worker arguments control pacing. Never start another launcher alongside it.
+
+```sh
+cargo run --locked --example athletic_national_rankings -- plan "$LOCAL_ENV" "$CAPTURES"
+cargo run --locked --example athletic_national_rankings -- enqueue "$LOCAL_ENV" "$CAPTURES" "$COUNT"
+cargo run --locked --example athletic_browser_status -- "$LOCAL_ENV" "$WORKER_LOG" "$CAPTURES"
+```
+
+COUNT is the number of new list roots in the plan. The enqueue transaction
+checks the local database sort order and skips known lists. Active
+continuations take priority. A new list goes before the pending team pages.
+The planner moves unattempted team jobs to priority 100. A signed ranking
+moves represented team seasons to 101 so unrepresented teams run first.
+Historical teams with a known state and ranking evidence can enter at 102.
+Missing individual results with an explicit empty or relay-only view go to
+review. Team jobs, archives and blocked reservations stay intact. A second
+plan should return no new roots for unchanged inputs. Passing the capture
+folder to the status example cross-checks the signed ranking receipts against
+a read-only PostgreSQL snapshot, detects repeated tables and reports page
+ranges separately for every filter. The regular two-argument status command
+avoids re-reading every file.
 
 ### Normal Chrome and monitored browser batches
 
