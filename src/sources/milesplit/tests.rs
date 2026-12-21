@@ -798,25 +798,27 @@ fn given_nonwinning_status_rows_when_parsed_then_statuses_and_row_evidence_survi
         .first()
         .and_then(|row| row.result_id.as_ref())
         .ok_or_else(|| anyhow::anyhow!("missing row ID"))?;
-    ["    DNS", "    DNF", "     DQ", "    NaN", "    inf"]
-        .iter()
-        .try_for_each(|replacement| -> Result<()> {
-            let page = parse(&raw_target(), &RAW.replacen("12:40.6", replacement, 1))?;
-            let row = page
-                .unassigned_results
-                .first()
-                .ok_or_else(|| anyhow::anyhow!("status row was dropped"))?;
-            assert_eq!(page.unassigned_results.len(), 80);
-            assert_eq!(row.mark, replacement.trim());
-            assert_ne!(row.result_id.as_ref(), Some(original_id));
-            assert!(
-                row.raw
-                    .get("published_text")
-                    .and_then(serde_json::Value::as_str)
-                    .is_some_and(|line| line.contains(replacement))
-            );
-            Ok(())
-        })?;
+    [
+        "    DNS", "    DNF", "     DQ", "     ND", "    NaN", "    inf",
+    ]
+    .iter()
+    .try_for_each(|replacement| -> Result<()> {
+        let page = parse(&raw_target(), &RAW.replacen("12:40.6", replacement, 1))?;
+        let row = page
+            .unassigned_results
+            .first()
+            .ok_or_else(|| anyhow::anyhow!("status row was dropped"))?;
+        assert_eq!(page.unassigned_results.len(), 80);
+        assert_eq!(row.mark, replacement.trim());
+        assert_ne!(row.result_id.as_ref(), Some(original_id));
+        assert!(
+            row.raw
+                .get("published_text")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|line| line.contains(replacement))
+        );
+        Ok(())
+    })?;
     Ok(())
 }
 
@@ -840,5 +842,36 @@ fn given_raw_row_replacement_at_same_position_when_parsed_then_identity_does_not
     assert_eq!(replacement.raw["name"], "Other Runners");
     assert_eq!(first.mark, replacement.mark);
     assert_ne!(first.result_id, replacement.result_id);
+    Ok(())
+}
+
+#[test]
+fn given_tab_delimited_raw_results_when_parsed_then_identity_grade_and_mark_are_retained()
+-> Result<()> {
+    let target = Target::get(
+        Source::MileSplit,
+        PageKind::Results,
+        "https://wi.milesplit.com/meets/792071/results/1338344/raw".to_owned(),
+        PageContext {
+            sport: Some(Sport::CrossCountry),
+            season: Some(2026),
+            ..PageContext::default()
+        },
+    );
+    let page = parse(
+        &target,
+        "<pre>Division 1 Boys 5k\nPlace\t#\tName\tYr\tTeam\tMark\n1\t123\tExample Runner\t11\tExample High School\t15:02.70\n2\t124\tExample Racer\t11\tMile Creek\t15:03.10\n3\t125\tExample Finisher\t10\tExample High School\t15:04.90\n</pre>",
+    )?;
+    let row = page
+        .unassigned_results
+        .first()
+        .ok_or_else(|| anyhow::anyhow!("missing result"))?;
+    assert_eq!(page.unassigned_results.len(), 3);
+    assert_eq!(page.unassigned_results[1].raw["team"], "Mile Creek");
+    assert_eq!(page.unassigned_results[2].raw["grade"], "10");
+    assert_eq!(row.raw["name"], "Example Runner");
+    assert_eq!(row.raw["team"], "Example High School");
+    assert_eq!(row.raw["grade"], "11");
+    assert_eq!(row.mark, "15:02.70");
     Ok(())
 }

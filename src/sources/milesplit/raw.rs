@@ -93,7 +93,11 @@ fn read_line(
         reader.qualified = true;
         return Ok(reader);
     }
-    if event_label(&line) {
+    if event_label(&line)
+        && reader
+            .columns
+            .is_none_or(|layout| columns::row(&line, layout).is_none())
+    {
         reader.event = Some(line.trim().to_owned());
         reader.columns = None;
         reader.round = None;
