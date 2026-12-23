@@ -314,6 +314,42 @@ BEGIN
               OR left(i.norm_first, 2) = left(a.norm_first, 2)
           )
     ),
+    pass2b AS (
+        SELECT
+            i.source_row_id,
+            a.athlete_id,
+            'fuzzy_first_blank_school'::text AS match_pass,
+            false AS name_exact,
+            similarity(coalesce(i.norm_first, ''), coalesce(a.norm_first, ''))::real AS first_sim,
+            1.0::real AS last_sim,
+            0.0::real AS school_sim,
+            false AS school_substring,
+            true AS same_state,
+            a.grad_year,
+            a.athlete_name,
+            a.team_name,
+            a.team_city,
+            a.team_state,
+            a.sports,
+            a.perf_count,
+            a.sample_prs
+        FROM athletic_data.slate_2028_inquiries i
+        JOIN _ath_pool a
+          ON a.team_state = i.state_code
+         AND a.norm_last = i.norm_last
+        WHERE i.state_code IS NOT NULL
+          AND i.norm_last IS NOT NULL
+          AND i.norm_first IS NOT NULL
+          AND i.norm_school IS NULL
+          AND i.norm_full_name <> a.norm_full_name
+          AND a.grad_year = 2028
+          AND (
+              a.norm_first = i.norm_first
+              OR similarity(i.norm_first, a.norm_first) >= 0.45
+              OR (length(i.norm_first) >= 3 AND a.norm_first LIKE i.norm_first || '%')
+              OR (length(a.norm_first) >= 3 AND i.norm_first LIKE a.norm_first || '%')
+          )
+    ),
     pass3 AS (
         SELECT
             i.source_row_id,
@@ -364,6 +400,8 @@ BEGIN
         UNION ALL
         SELECT * FROM pass2
         UNION ALL
+        SELECT * FROM pass2b
+        UNION ALL
         SELECT * FROM pass3
     ),
     dedup AS (
@@ -409,7 +447,21 @@ BEGIN
     FROM ranked
     WHERE candidate_rank <= 6;
 
-    DELETE FROM athletic_data.slate_2028_matches WHERE match_method = 'deterministic_exact';
+    DELETE FROM athletic_data.slate_2028_matches
+    WHERE match_method IN ('deterministic_exact', 'deterministic_state_school_mismatch');
+
+    DELETE FROM athletic_data.slate_2028_matches m
+    WHERE m.match_status = 'no_match'
+      AND EXISTS (
+          SELECT 1
+          FROM athletic_data.slate_2028_candidates c
+          JOIN athletic_data.athletes a ON a.athlete_id = c.athlete_id
+          WHERE c.source_row_id = m.source_row_id
+            AND (
+                a.updated_at > m.adjudicated_at
+                OR (c.same_state = true AND (c.school_substring = true OR c.school_sim >= 0.50))
+            )
+      );
 
     WITH auto_eligible AS (
         SELECT
@@ -447,6 +499,30 @@ BEGIN
         confidence = EXCLUDED.confidence,
         reason = EXCLUDED.reason,
         adjudicated_at = now();
+
+    INSERT INTO athletic_data.slate_2028_matches (
+        source_row_id, match_status, match_method, athlete_id, confidence, reason
+    )
+    SELECT
+        c.source_row_id,
+        'no_match',
+        'deterministic_state_school_mismatch',
+        NULL,
+        0.98,
+        'Known different state and unrelated school name'
+    FROM athletic_data.slate_2028_candidates c
+    JOIN athletic_data.slate_2028_inquiries i ON i.source_row_id = c.source_row_id
+    LEFT JOIN athletic_data.slate_2028_matches m ON m.source_row_id = c.source_row_id
+    WHERE m.source_row_id IS NULL
+    GROUP BY c.source_row_id, i.state_code
+    HAVING i.state_code IS NOT NULL
+       AND bool_and(
+           c.team_state IS NOT NULL
+           AND c.same_state = false
+           AND c.school_substring = false
+           AND c.school_sim < 0.35
+       )
+    ON CONFLICT (source_row_id) DO NOTHING;
 
     SELECT count(*) INTO v_inquiries FROM athletic_data.slate_2028_inquiries;
     SELECT count(*) INTO v_candidates FROM athletic_data.slate_2028_candidates;
