@@ -396,7 +396,7 @@ async fn fetch_team_results(
     season_id: i64,
 ) -> std::result::Result<(Value, Value), FetchOutcome> {
     let endpoint = if parts.sport_code == "xc" {
-        "GetSeasonBest"
+        "GetResultsGrid"
     } else {
         "GetFullSeasonTeam"
     };

@@ -557,12 +557,13 @@ BEGIN
                     coalesce(bp.receipt->'seasonInfo'->>'seasonId', bp.receipt->>'year', '') || '|' ||
                     coalesce(r->>'Event', r->>'Distance', '') || '|' ||
                     coalesce(r->>'Result', '') || '|' ||
-                    coalesce(r->>'IDMeet', '')
+                    coalesce(r->>'IDMeet', r->>'MeetID', '')
                 )
             END AS perf_key,
             CASE WHEN (r->>'IDResult') ~ '^[0-9]+$' THEN (r->>'IDResult')::bigint END AS result_id,
             nullif(r->>'ShortCode', '') AS result_short_code,
             CASE
+                WHEN bp.state = 'NCAA_D3' THEN 'college_d3'
                 WHEN (bp.receipt->'team'->>'Level') = '8' THEN 'college'
                 WHEN (bp.receipt->'team'->>'Level') = '2' THEN 'middle_school'
                 WHEN (bp.receipt->'team'->>'Level') = '16' THEN 'club'
@@ -577,7 +578,7 @@ BEGIN
             ) AS season_id,
             CASE WHEN (bp.receipt->>'year') ~ '^[0-9]+$' THEN (bp.receipt->>'year')::integer END AS season_year,
             NULL::bigint AS division_id,
-            upper(nullif(r->>'GenderID', '')) AS gender,
+            upper(nullif(coalesce(r->>'GenderID', r->>'Gender'), '')) AS gender,
             CASE WHEN (r->>'IDEvent') ~ '^[0-9]+$' THEN (r->>'IDEvent')::integer END AS event_id,
             athletic_data.normalize_event_short(
                 r->>'Event',
@@ -615,14 +616,93 @@ BEGIN
             END AS is_personal_best,
             nullif(r->>'Round', '') AS round,
             CASE WHEN (r->>'Place') ~ '^[0-9]+$' THEN (r->>'Place')::integer END AS rank,
-            CASE WHEN (r->>'IDMeet') ~ '^[0-9]+$' THEN (r->>'IDMeet')::bigint END AS meet_id,
-            nullif(r->>'MeetName', '') AS meet_name,
-            CASE WHEN (r->>'MeetDate') ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}' THEN (r->>'MeetDate')::timestamp END AS result_date,
+            CASE WHEN coalesce(r->>'IDMeet', r->>'MeetID') ~ '^[0-9]+$' THEN coalesce(r->>'IDMeet', r->>'MeetID')::bigint END AS meet_id,
+            coalesce(nullif(r->>'MeetName', ''), cal_match.meet_name) AS meet_name,
+            coalesce(
+                CASE WHEN (r->>'MeetDate') ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}' THEN (r->>'MeetDate')::timestamp END,
+                cal_match.start_date
+            ) AS result_date,
             'team_season'::text AS source_kind,
             bp.url AS source_url,
             2 AS src_prio
         FROM _sync_batch bp
         CROSS JOIN LATERAL jsonb_array_elements(coalesce(bp.receipt->'seasonResults', '[]'::jsonb)) AS r
+        LEFT JOIN LATERAL (
+            SELECT
+                nullif(c->>'Name', '') AS meet_name,
+                CASE WHEN (c->>'StartDate') ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}' THEN (c->>'StartDate')::timestamp END AS start_date
+            FROM jsonb_array_elements(coalesce(bp.receipt->'calendar', '[]'::jsonb)) AS c
+            WHERE (c->>'MeetID') = coalesce(r->>'IDMeet', r->>'MeetID')
+            LIMIT 1
+        ) cal_match ON true
+        WHERE bp.receipt->>'source' = 'athletic_api_team'
+          AND jsonb_typeof(r) = 'object'
+    ),
+    team_relay_rows AS (
+        SELECT
+            CASE
+                WHEN (r->>'IDResult') ~ '^[0-9]+$' THEN 'r:' || (r->>'IDResult')
+                ELSE 'f:' || md5(
+                    coalesce(bp.receipt->>'teamId', '') || '|' ||
+                    coalesce(bp.receipt->'seasonInfo'->>'seasonId', bp.receipt->>'year', '') || '|' ||
+                    coalesce(r->>'Event', '') || '|' ||
+                    coalesce(r->>'Result', '') || '|' ||
+                    coalesce(r->>'IDMeet', '') || '|' ||
+                    coalesce(r->>'FirstName', '')
+                )
+            END AS perf_key,
+            CASE WHEN (r->>'IDResult') ~ '^[0-9]+$' THEN (r->>'IDResult')::bigint END AS result_id,
+            NULL::text AS result_short_code,
+            CASE
+                WHEN bp.state = 'NCAA_D3' THEN 'college_d3'
+                WHEN (bp.receipt->'team'->>'Level') = '8' THEN 'college'
+                WHEN (bp.receipt->'team'->>'Level') = '2' THEN 'middle_school'
+                WHEN (bp.receipt->'team'->>'Level') = '16' THEN 'club'
+                ELSE 'high_school'
+            END AS competition_level,
+            'TrackAndField'::text AS discipline,
+            coalesce(nullif(bp.receipt->>'sport', ''), 'tfo') AS sport,
+            coalesce(bp.receipt->>'sport', '') = 'tfi' AS is_indoor,
+            coalesce(
+                CASE WHEN (bp.receipt->'seasonInfo'->>'seasonId') ~ '^[0-9]+$' THEN (bp.receipt->'seasonInfo'->>'seasonId')::integer END,
+                CASE WHEN (bp.receipt->>'year') ~ '^[0-9]+$' THEN (bp.receipt->>'year')::integer END
+            ) AS season_id,
+            CASE WHEN (bp.receipt->>'year') ~ '^[0-9]+$' THEN (bp.receipt->>'year')::integer END AS season_year,
+            NULL::bigint AS division_id,
+            upper(nullif(r->>'GenderID', '')) AS gender,
+            CASE WHEN (r->>'IDEvent') ~ '^[0-9]+$' THEN (r->>'IDEvent')::integer END AS event_id,
+            athletic_data.normalize_event_short(r->>'Event', NULL) AS event_short,
+            nullif(r->>'Event', '') AS event_name,
+            NULL::integer AS distance_m,
+            NULL::bigint AS athlete_id,
+            nullif(regexp_replace(coalesce(r->>'FirstName', ''), '<br\s*/?>', ', ', 'gi'), '') AS athlete_name,
+            NULL::text AS athlete_handle,
+            NULL::integer AS age,
+            NULL::integer AS grade_id,
+            coalesce(
+                CASE WHEN (bp.receipt->'team'->>'IDTeam') ~ '^[0-9]+$' THEN (bp.receipt->'team'->>'IDTeam')::bigint END,
+                CASE WHEN (bp.receipt->>'teamId') ~ '^[0-9]+$' THEN (bp.receipt->>'teamId')::bigint END
+            ) AS team_id,
+            nullif(bp.receipt->'team'->>'Name', '') AS team_name,
+            NULL::text AS team_mascot,
+            nullif(bp.receipt->'team'->>'State', '') AS state,
+            nullif(bp.receipt->'team'->>'Country', '') AS country,
+            nullif(r->>'Result', '') AS mark_display,
+            NULL::text AS mark_secondary,
+            CASE WHEN (r->>'SortInt') ~ '^-?[0-9]+$' THEN (r->>'SortInt')::bigint END AS sort_int,
+            NULL::numeric AS wind,
+            CASE WHEN (r->>'FAT') IN ('1', 'true') THEN true WHEN (r->>'FAT') IN ('0', 'false') THEN false END AS is_fat,
+            NULL::boolean AS is_personal_best,
+            nullif(r->>'Round', '') AS round,
+            CASE WHEN (r->>'Place') ~ '^[0-9]+$' THEN (r->>'Place')::integer END AS rank,
+            CASE WHEN (r->>'IDMeet') ~ '^[0-9]+$' THEN (r->>'IDMeet')::bigint END AS meet_id,
+            nullif(r->>'MeetName', '') AS meet_name,
+            CASE WHEN (r->>'MeetDate') ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}' THEN (r->>'MeetDate')::timestamp END AS result_date,
+            'team_relay'::text AS source_kind,
+            bp.url AS source_url,
+            3 AS src_prio
+        FROM _sync_batch bp
+        CROSS JOIN LATERAL jsonb_array_elements(coalesce(bp.receipt->'relayResults', '[]'::jsonb)) AS r
         WHERE bp.receipt->>'source' = 'athletic_api_team'
           AND jsonb_typeof(r) = 'object'
     ),
@@ -632,6 +712,8 @@ BEGIN
         SELECT * FROM legacy_rows
         UNION ALL
         SELECT * FROM team_result_rows
+        UNION ALL
+        SELECT * FROM team_relay_rows
     )
     SELECT DISTINCT ON (perf_key)
         perf_key,
