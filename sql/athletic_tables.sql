@@ -629,10 +629,10 @@ BEGIN
         CROSS JOIN LATERAL jsonb_array_elements(coalesce(bp.receipt->'seasonResults', '[]'::jsonb)) AS r
         LEFT JOIN LATERAL (
             SELECT
-                nullif(c->>'Name', '') AS meet_name,
+                nullif(coalesce(c->>'Name', c->>'MeetName'), '') AS meet_name,
                 CASE WHEN (c->>'StartDate') ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}' THEN (c->>'StartDate')::timestamp END AS start_date
             FROM jsonb_array_elements(coalesce(bp.receipt->'calendar', '[]'::jsonb)) AS c
-            WHERE (c->>'MeetID') = coalesce(r->>'IDMeet', r->>'MeetID')
+            WHERE coalesce(c->>'MeetID', c->>'IDMeet') = coalesce(r->>'IDMeet', r->>'MeetID')
             LIMIT 1
         ) cal_match ON true
         WHERE bp.receipt->>'source' = 'athletic_api_team'
@@ -957,11 +957,11 @@ BEGIN
                 CASE WHEN (bp.receipt->'seasonInfo'->>'seasonId') ~ '^[0-9]+$' THEN (bp.receipt->'seasonInfo'->>'seasonId')::integer END,
                 CASE WHEN (bp.receipt->>'year') ~ '^[0-9]+$' THEN (bp.receipt->>'year')::integer END
             ) AS season_id,
-            CASE WHEN (c->>'MeetID') ~ '^[0-9]+$' THEN (c->>'MeetID')::bigint END AS meet_id,
+            CASE WHEN coalesce(c->>'MeetID', c->>'IDMeet') ~ '^[0-9]+$' THEN coalesce(c->>'MeetID', c->>'IDMeet')::bigint END AS meet_id,
             CASE WHEN (bp.receipt->>'year') ~ '^[0-9]+$' THEN (bp.receipt->>'year')::integer END AS season_year,
             nullif(bp.receipt->'team'->>'Name', '') AS team_name,
             nullif(bp.receipt->'team'->>'State', '') AS team_state,
-            nullif(c->>'Name', '') AS meet_name,
+            nullif(coalesce(c->>'Name', c->>'MeetName'), '') AS meet_name,
             CASE WHEN (c->>'StartDate') ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}' THEN (c->>'StartDate')::timestamp END AS start_date,
             CASE WHEN (c->>'EndDate') ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}' THEN (c->>'EndDate')::timestamp END AS end_date,
             nullif(c->>'Gender', '') AS gender,
@@ -995,8 +995,8 @@ BEGIN
         location_name, location_city, location_state, has_results, now()
     FROM (
         SELECT
-            CASE WHEN (c->>'MeetID') ~ '^[0-9]+$' THEN (c->>'MeetID')::bigint END AS meet_id,
-            nullif(c->>'Name', '') AS meet_name,
+            CASE WHEN coalesce(c->>'MeetID', c->>'IDMeet') ~ '^[0-9]+$' THEN coalesce(c->>'MeetID', c->>'IDMeet')::bigint END AS meet_id,
+            nullif(coalesce(c->>'Name', c->>'MeetName'), '') AS meet_name,
             coalesce(nullif(bp.receipt->>'sport', ''), 'tfo') AS sport,
             CASE WHEN (bp.receipt->>'year') ~ '^[0-9]+$' THEN (bp.receipt->>'year')::integer END AS season_year,
             CASE WHEN (c->>'StartDate') ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}' THEN (c->>'StartDate')::timestamp END AS start_date,

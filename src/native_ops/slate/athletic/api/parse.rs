@@ -248,14 +248,23 @@ pub fn build_rankings_receipt(url: &str, payload: &Value) -> Value {
 }
 
 #[must_use]
-pub fn extract_team_results(sport_code: &str, payload: &Value) -> (Value, Value) {
+pub fn extract_team_results(sport_code: &str, payload: &Value) -> (Value, Value, Value) {
     if sport_code == "xc" {
         let results = payload
             .get("results")
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
-        (Value::Array(results), Value::Array(Vec::new()))
+        let meets = payload
+            .get("meets")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        (
+            Value::Array(results),
+            Value::Array(Vec::new()),
+            Value::Array(meets),
+        )
     } else {
         let data = payload.get("data");
         let results = data
@@ -268,7 +277,11 @@ pub fn extract_team_results(sport_code: &str, payload: &Value) -> (Value, Value)
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
-        (Value::Array(results), Value::Array(relays))
+        (
+            Value::Array(results),
+            Value::Array(relays),
+            Value::Array(Vec::new()),
+        )
     }
 }
 
@@ -463,13 +476,18 @@ mod tests {
                 "relayResults": [{"IDResult": 2, "Event": "4x100 Relay"}]
             }
         });
-        let (tf_rows, tf_relays) = extract_team_results("tfo", &tf_payload);
+        let (tf_rows, tf_relays, tf_meets) = extract_team_results("tfo", &tf_payload);
         assert_eq!(tf_rows.as_array().map(Vec::len), Some(1));
         assert_eq!(tf_relays.as_array().map(Vec::len), Some(1));
+        assert_eq!(tf_meets.as_array().map(Vec::len), Some(0));
 
-        let xc_payload = json!({"results": [{"IDResult": 3, "Distance": 5000.0}]});
-        let (xc_rows, xc_relays) = extract_team_results("xc", &xc_payload);
+        let xc_payload = json!({
+            "results": [{"IDResult": 3, "Distance": 5000.0}],
+            "meets": [{"IDMeet": 10, "MeetName": "Invite"}]
+        });
+        let (xc_rows, xc_relays, xc_meets) = extract_team_results("xc", &xc_payload);
         assert_eq!(xc_rows.as_array().map(Vec::len), Some(1));
         assert_eq!(xc_relays.as_array().map(Vec::len), Some(0));
+        assert_eq!(xc_meets.as_array().map(Vec::len), Some(1));
     }
 }

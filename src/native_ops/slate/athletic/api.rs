@@ -365,36 +365,13 @@ async fn fetch_rankings(lane: &LaneState, url: &str, parts: &RankingsUrl) -> Fet
     }
 }
 
-async fn fetch_team_subresource(
-    lane: &LaneState,
-    endpoint: &str,
-    referer: &str,
-    jwt: &str,
-    season_id: i64,
-) -> std::result::Result<Value, FetchOutcome> {
-    let url = format!("https://www.athletic.net{endpoint}?seasonId={season_id}");
-    let request = lane
-        .client
-        .get(url)
-        .header(reqwest::header::REFERER, referer)
-        .header("anettokens", jwt);
-    match send_json_request(lane, request).await {
-        Ok(Ok(value)) => Ok(value),
-        Ok(Err(HttpDisposition::CircuitBreak(reason))) => Err(FetchOutcome::CircuitBreak(reason)),
-        Ok(Err(HttpDisposition::NotFound)) => Ok(Value::Array(Vec::new())),
-        Ok(Err(HttpDisposition::Failure(reason))) => Err(FetchOutcome::Failed(reason)),
-        Ok(Err(HttpDisposition::Ok)) => Err(FetchOutcome::Failed("Unexpected status".to_owned())),
-        Err(err) => Err(FetchOutcome::Failed(format!("{err:#}"))),
-    }
-}
-
 async fn fetch_team_results(
     lane: &LaneState,
     parts: &TeamUrl,
     referer: &str,
     jwt: &str,
     season_id: i64,
-) -> std::result::Result<(Value, Value), FetchOutcome> {
+) -> std::result::Result<(Value, Value, Value), FetchOutcome> {
     let endpoint = if parts.sport_code == "xc" {
         "GetResultsGrid"
     } else {
@@ -412,9 +389,11 @@ async fn fetch_team_results(
     match send_json_request(lane, request).await {
         Ok(Ok(value)) => Ok(extract_team_results(parts.sport_code, &value)),
         Ok(Err(HttpDisposition::CircuitBreak(reason))) => Err(FetchOutcome::CircuitBreak(reason)),
-        Ok(Err(HttpDisposition::NotFound)) => {
-            Ok((Value::Array(Vec::new()), Value::Array(Vec::new())))
-        }
+        Ok(Err(HttpDisposition::NotFound)) => Ok((
+            Value::Array(Vec::new()),
+            Value::Array(Vec::new()),
+            Value::Array(Vec::new()),
+        )),
         Ok(Err(HttpDisposition::Failure(reason))) => Err(FetchOutcome::Failed(reason)),
         Ok(Err(HttpDisposition::Ok)) => Err(FetchOutcome::Failed("Unexpected status".to_owned())),
         Err(err) => Err(FetchOutcome::Failed(format!("{err:#}"))),
@@ -460,25 +439,12 @@ async fn fetch_team(lane: &LaneState, url: &str, parts: &TeamUrl) -> FetchOutcom
         .and_then(|info| info.get("seasonId"))
         .and_then(Value::as_i64)
         .unwrap_or(parts.year);
-    let athletes =
-        match fetch_team_subresource(lane, "/api/v1/TeamHome/GetAthletes", url, jwt, season_id)
-            .await
-        {
-            Ok(value) => value,
-            Err(outcome) => return outcome,
-        };
-    let calendar =
-        match fetch_team_subresource(lane, "/api/v1/TeamHomeCal/GetCalendar", url, jwt, season_id)
-            .await
-        {
-            Ok(value) => value,
-            Err(outcome) => return outcome,
-        };
-    let (season_results, relay_results) =
+    let (season_results, relay_results, calendar) =
         match fetch_team_results(lane, parts, url, jwt, season_id).await {
-            Ok(pair) => pair,
+            Ok(triple) => triple,
             Err(outcome) => return outcome,
         };
+    let athletes = Value::Array(Vec::new());
     FetchOutcome::Saved {
         url: url.to_owned(),
         receipt: build_team_receipt(

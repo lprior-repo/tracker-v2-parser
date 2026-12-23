@@ -602,6 +602,7 @@ async fn run_batches(
     let started = Instant::now();
     let mut total_saved = 0_usize;
     let mut batches = 0_usize;
+    let mut consecutive_rate_limits = 0_u32;
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     let mut interrupt = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
     while let Some(request_size) = plan::next_batch_size(limits.batch_size, max_pages, total_saved)
@@ -622,6 +623,7 @@ async fn run_batches(
         batches = next_batch;
         match plan::classify_batch(&raw, request_size)? {
             plan::BatchOutcome::Continue { saved } => {
+                consecutive_rate_limits = 0;
                 total_saved = total_saved.saturating_add(saved);
                 let elapsed = started.elapsed().as_secs_f64().max(0.001);
                 let count =
@@ -639,6 +641,28 @@ async fn run_batches(
             }
             plan::BatchOutcome::Stopped { saved, reason } => {
                 total_saved = total_saved.saturating_add(saved);
+                if reason.contains("429") && consecutive_rate_limits < 8 {
+                    consecutive_rate_limits = consecutive_rate_limits.saturating_add(1);
+                    let cooldown_secs = u64::from(consecutive_rate_limits)
+                        .saturating_mul(60)
+                        .min(300);
+                    eprintln!(
+                        "{} | batch {batches} | +{saved} saved (total {total_saved}) | {reason} | cooling down {cooldown_secs}s ({consecutive_rate_limits}/8)",
+                        Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+                    );
+                    tokio::select! {
+                        _ = terminate.recv() => {
+                            eprintln!("Received SIGTERM during 429 cooldown");
+                            return Ok(("interrupted", total_saved, batches, Some("SIGTERM".to_owned())));
+                        }
+                        _ = interrupt.recv() => {
+                            eprintln!("Received SIGINT during 429 cooldown");
+                            return Ok(("interrupted", total_saved, batches, Some("SIGINT".to_owned())));
+                        }
+                        () = tokio::time::sleep(Duration::from_secs(cooldown_secs)) => {}
+                    }
+                    continue;
+                }
                 eprintln!("Scraper stopped after +{saved} saved (total {total_saved}): {reason}");
                 return Ok(("stopped", total_saved, batches, Some(reason)));
             }
