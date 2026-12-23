@@ -295,8 +295,16 @@ async fn render(page: &Page, url: &str, state: &str) -> Result<(Value, Vec<Strin
         match access(page).await?.as_str() {
             signal if !matches!(signal, "signed" | "unknown") => bail!("Access stopped: {signal}"),
             "signed" => {
+                let current_url = page
+                    .url()
+                    .await
+                    .context("No page URL")?
+                    .context("Missing page URL")?;
+                let current = Url::parse(&current_url).ok();
+                let expected = Url::parse(url).ok();
+                let key = |u: &Url| (u.origin().ascii_serialization(), u.path().to_owned());
                 ensure!(
-                    page.url().await?.as_deref() == Some(url),
+                    current.as_ref().map(&key) == expected.as_ref().map(&key),
                     "Unexpected redirect"
                 );
                 let view: Value = page

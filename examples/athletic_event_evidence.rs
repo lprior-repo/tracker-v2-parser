@@ -40,17 +40,19 @@ async fn main() -> Result<()> {
                 continue;
             }
             let r: Value = serde_json::from_str(&l)?;
-            let sport = match r["competition"].as_str() {
+            let sport = match r.get("competition").and_then(Value::as_str) {
                 Some("indoor") => "Indoor",
                 Some("outdoor") => "Outdoor",
                 _ => continue,
             };
-            let Some(raw) = r["url"].as_str() else {
+            let Some(raw) = r.get("url").and_then(Value::as_str) else {
                 continue;
             };
             if !known.contains(&(sport.to_string(), raw.to_string()))
                 || !raw.starts_with("https://www.athletic.net/TrackAndField/rankings/list/")
-                || !r["rows"].as_array().is_some_and(|v| !v.is_empty())
+                || r.get("rows")
+                    .and_then(Value::as_array)
+                    .is_none_or(Vec::is_empty)
             {
                 continue;
             }
@@ -60,8 +62,9 @@ async fn main() -> Result<()> {
             }) {
                 continue;
             }
-            let Some((_, label)) = r["heading"]
-                .as_str()
+            let Some((_, label)) = r
+                .get("heading")
+                .and_then(Value::as_str)
                 .and_then(|h| h.split_once("Track & Field Performance List | "))
             else {
                 continue;
@@ -71,7 +74,7 @@ async fn main() -> Result<()> {
                 .entry((sport.to_string(), label.trim().to_string()))
                 .or_default()
                 .entry(code.to_string())
-                .or_insert(raw.to_string());
+                .or_insert_with(|| raw.to_string());
             if raw < entry.as_str() {
                 *entry = raw.to_string();
             }
@@ -91,9 +94,9 @@ async fn main() -> Result<()> {
         }
     }
     if mode == "apply" {
-        tx.commit().await?
+        tx.commit().await?;
     } else {
-        tx.rollback().await?
+        tx.rollback().await?;
     }
     Ok(())
 }

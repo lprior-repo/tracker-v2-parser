@@ -1,4 +1,5 @@
 use anyhow::{Context, Result, ensure};
+use rustix::process::{Pid, Signal, kill_process};
 use std::{
     env, fs,
     os::unix::fs::{DirBuilderExt, PermissionsExt},
@@ -12,8 +13,99 @@ use tokio::{
     time::timeout,
 };
 
-const CHROME: &str = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 const MARKER: &str = "athletic-worker-v1";
+
+#[cfg(target_os = "macos")]
+const CHROME_CANDIDATES: &[&str] =
+    &["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"];
+
+#[cfg(not(target_os = "macos"))]
+const CHROME_CANDIDATES: &[&str] = &[
+    "/opt/google/chrome/chrome",
+    "/usr/bin/google-chrome-stable",
+    "/usr/bin/google-chrome",
+    "/usr/bin/chromium",
+];
+
+#[cfg(target_os = "macos")]
+const PRESERVED_ENV: &[&str] = &["HOME", "TMPDIR", "USER", "LOGNAME", "PATH", "LANG"];
+
+#[cfg(not(target_os = "macos"))]
+const PRESERVED_ENV: &[&str] = &[
+    "HOME",
+    "TMPDIR",
+    "USER",
+    "LOGNAME",
+    "PATH",
+    "LANG",
+    "DISPLAY",
+    "WAYLAND_DISPLAY",
+    "XDG_RUNTIME_DIR",
+    "XDG_DATA_HOME",
+    "XDG_CONFIG_HOME",
+    "XDG_CACHE_HOME",
+    "XDG_SESSION_TYPE",
+    "DBUS_SESSION_BUS_ADDRESS",
+];
+
+pub(in super::super) fn chrome_binary() -> Result<PathBuf> {
+    if let Some(explicit) = env::var_os("ATHLETIC_CHROME_BIN").filter(|v| !v.is_empty()) {
+        let path = PathBuf::from(explicit);
+        let meta = fs::metadata(&path).context("Configured ATHLETIC_CHROME_BIN unavailable")?;
+        ensure!(
+            meta.is_file() && meta.permissions().mode() & 0o111 != 0,
+            "ATHLETIC_CHROME_BIN must be executable"
+        );
+        return Ok(path);
+    }
+    CHROME_CANDIDATES
+        .iter()
+        .map(PathBuf::from)
+        .find(|path| {
+            fs::metadata(path)
+                .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+        })
+        .context("Google Chrome or Chromium executable not found")
+}
+
+pub(in super::super) fn profile_root_path() -> Result<PathBuf> {
+    let parent = if cfg!(target_os = "macos") {
+        PathBuf::from(env::var_os("HOME").context("No home directory")?)
+            .join("Library/Application Support/ScraperV2Native")
+    } else if let Some(data_home) = env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
+        PathBuf::from(data_home).join("ScraperV2Native")
+    } else {
+        PathBuf::from(env::var_os("HOME").context("No home directory")?)
+            .join(".local/share/ScraperV2Native")
+    };
+    Ok(parent.join("AthleticRankings"))
+}
+
+pub(in super::super) fn profile_ready() -> Result<(PathBuf, bool)> {
+    let root = profile_root_path()?;
+    let marker = root.join(".owner");
+    let valid = root.try_exists()?
+        && fs::symlink_metadata(&root).is_ok_and(|info| {
+            info.is_dir()
+                && info.permissions().mode() & 0o777 == 0o700
+                && fs::symlink_metadata(&marker).is_ok_and(|m| m.is_file())
+                && fs::read_to_string(&marker).is_ok_and(|text| text == MARKER)
+        });
+    Ok((root, valid))
+}
+
+fn ensure_profile_parent() -> Result<PathBuf> {
+    let root = profile_root_path()?;
+    let parent = root.parent().context("Missing profile parent")?.to_owned();
+    if !parent.try_exists()? {
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&parent)?;
+    }
+    parent.canonicalize().map_err(anyhow::Error::from)
+}
+
 fn directory(parent: &Path) -> Result<PathBuf> {
     let root = parent.join("AthleticRankings");
     let marker = root.join(".owner");
@@ -36,12 +128,12 @@ fn directory(parent: &Path) -> Result<PathBuf> {
     Ok(root)
 }
 fn command(headless: bool) -> Result<Command> {
-    let parent = PathBuf::from(env::var_os("HOME").context("No home directory")?)
-        .join("Library/Application Support/ScraperV2Native");
+    let parent = ensure_profile_parent()?;
     let dir = directory(&parent)?;
-    let mut cmd = Command::new(CHROME);
+    let chrome = chrome_binary()?;
+    let mut cmd = Command::new(chrome);
     cmd.env_clear();
-    for key in ["HOME", "TMPDIR", "USER", "LOGNAME", "PATH", "LANG"] {
+    for key in PRESERVED_ENV {
         if let Some(value) = env::var_os(key) {
             cmd.env(key, value);
         }
@@ -51,26 +143,26 @@ fn command(headless: bool) -> Result<Command> {
             "--no-first-run",
             "--no-default-browser-check",
             "--disable-background-networking",
+            "--remote-debugging-port=0",
         ])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null());
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
     if headless {
         cmd.args([
-            "--headless",
-            "--enable-automation",
-            "--remote-debugging-port=0",
+            "--headless=new",
+            "--disable-blink-features=AutomationControlled",
             "--window-size=1440,1000",
+            "--user-agent=Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.8154.58 Safari/537.36",
             "about:blank",
-        ])
-        .kill_on_drop(true)
-        .stderr(Stdio::piped());
+        ]);
     } else {
         cmd.arg("--app=https://www.athletic.net/");
     }
     Ok(cmd)
 }
-pub(super) async fn sign_in() -> Result<()> {
+pub(in super::super) async fn sign_in() -> Result<()> {
     eprintln!(
         "Sign in manually in the separate Athletic.net window, then close it. No automated sign-in."
     );
@@ -89,13 +181,13 @@ fn local(line: &str) -> Result<String> {
         .context("Invalid browser listener")?;
     super::profile::endpoint(&format!("{port}\n/devtools/browser/{id}"))
 }
-pub(super) struct Runner {
+pub(in super::super) struct Runner {
     child: Child,
     drain: tokio::task::JoinHandle<std::io::Result<u64>>,
 }
 impl Runner {
-    pub(super) async fn start() -> Result<(Self, String)> {
-        let mut child = command(true)?.spawn()?;
+    pub(in super::super) async fn start() -> Result<(Self, String)> {
+        let mut child = command(false)?.spawn()?;
         let mut stderr = BufReader::new(child.stderr.take().context("No browser startup stream")?);
         let address = timeout(Duration::from_secs(25), async {
             for _ in 0..128 {
@@ -116,14 +208,11 @@ impl Runner {
             tokio::spawn(async move { tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await });
         Ok((Self { child, drain }, address))
     }
-    pub(super) async fn stop(mut self) -> Result<()> {
+    pub(in super::super) async fn stop(mut self) -> Result<()> {
         if self.child.try_wait()?.is_none() {
             let pid = self.child.id().context("Missing headless child")?;
-            let sent = Command::new("/bin/kill")
-                .args(["-TERM", &pid.to_string()])
-                .status()
-                .await?;
-            if !sent.success()
+            let pid = Pid::from_raw(i32::try_from(pid)?).context("Invalid headless child PID")?;
+            if kill_process(pid, Signal::TERM).is_err()
                 || timeout(Duration::from_secs(10), self.child.wait())
                     .await
                     .is_err()

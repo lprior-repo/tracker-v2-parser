@@ -1,10 +1,25 @@
 #[derive(Clone, Copy)]
-pub(super) struct Columns {
+pub(super) enum Columns {
+    Fixed(FixedColumns),
+    TabSeparated(TabColumns),
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct FixedColumns {
     name: usize,
     grade: Option<usize>,
     team: usize,
     mark_start: usize,
     mark_end: usize,
+    wind: Option<usize>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct TabColumns {
+    name: usize,
+    grade: Option<usize>,
+    team: usize,
+    mark: usize,
     wind: Option<usize>,
 }
 
@@ -24,6 +39,30 @@ pub(super) fn header(line: &str) -> Option<Columns> {
     {
         return None;
     }
+    if line.contains('\t') {
+        return tab_header(line).map(Columns::TabSeparated);
+    }
+    fixed_header(line).map(Columns::Fixed)
+}
+
+fn tab_header(line: &str) -> Option<TabColumns> {
+    let index = |labels: &[&str]| {
+        line.split('\t').position(|cell| {
+            labels
+                .iter()
+                .any(|label| cell.trim().eq_ignore_ascii_case(label))
+        })
+    };
+    Some(TabColumns {
+        name: index(&["Name", "Athlete"])?,
+        grade: index(&["Yr", "Year", "Grade"]),
+        team: index(&["Team", "School"])?,
+        mark: index(&["Time", "Mark", "Finals"])?,
+        wind: index(&["Wind"]),
+    })
+}
+
+fn fixed_header(line: &str) -> Option<FixedColumns> {
     let name = label(line, &["Name", "Athlete"])?;
     let team = label(line, &["Team", "School"])?;
     let mark = label(line, &["Time", "Mark", "Finals"])?;
@@ -36,7 +75,7 @@ pub(super) fn header(line: &str) -> Option<Columns> {
     let grade = label(line, &["Yr", "Year", "Grade"]);
     let mark_start = mark.saturating_sub(mark_width.saturating_add(1));
     (name < team && team < mark_start && grade.is_none_or(|grade| name < grade && grade < team))
-        .then_some(Columns {
+        .then_some(FixedColumns {
             name,
             grade,
             team,
@@ -77,6 +116,36 @@ fn cell(line: &str, start: usize, end: usize) -> Option<&str> {
 }
 
 pub(super) fn row(line: &str, columns: Columns) -> Option<Row<'_>> {
+    match columns {
+        Columns::Fixed(columns) => fixed_row(line, columns),
+        Columns::TabSeparated(columns) => tab_row(line, columns),
+    }
+}
+
+fn tab_row(line: &str, columns: TabColumns) -> Option<Row<'_>> {
+    let cell = |index| line.split('\t').nth(index).map(str::trim);
+    let place = cell(0)?;
+    if !(place.parse::<u32>().is_ok() || place == "--" || place.is_empty()) {
+        return None;
+    }
+    let name = cell(columns.name).filter(|value| !value.is_empty())?;
+    Some(Row {
+        name,
+        grade: columns
+            .grade
+            .and_then(cell)
+            .filter(|value| !value.is_empty() && *value != "-"),
+        team: cell(columns.team)?,
+        mark: cell(columns.mark)?,
+        wind: columns
+            .wind
+            .and_then(cell)
+            .and_then(|value| value.parse::<f64>().ok())
+            .filter(|value| value.is_finite()),
+    })
+}
+
+fn fixed_row(line: &str, columns: FixedColumns) -> Option<Row<'_>> {
     let grade_start = columns.grade.map_or(columns.team, |grade| grade);
     let name = cell(line, columns.name, grade_start).filter(|name| !name.is_empty())?;
     let head = line.get(..byte(line, columns.mark_end))?;
@@ -102,6 +171,7 @@ pub(super) fn row(line: &str, columns: Columns) -> Option<Row<'_>> {
         "DQ",
         "NH",
         "NM",
+        "ND",
         "NT",
         "FOUL",
         "SCR",

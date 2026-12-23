@@ -4,6 +4,7 @@ mod checkpoint;
 mod evidence;
 mod excel;
 mod inventory;
+pub mod manage;
 mod postgres;
 mod worker;
 

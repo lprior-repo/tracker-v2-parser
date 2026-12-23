@@ -1,4 +1,4 @@
-use super::{CHROME, directory};
+use super::{chrome_binary, directory, ensure_profile_parent};
 use anyhow::{Context, Result, ensure};
 use chromiumoxide::{
     Browser,
@@ -10,7 +10,7 @@ use chromiumoxide::{
 use futures::TryStreamExt;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::{env, fs, path::PathBuf, time::Duration};
+use std::{env, fs, time::Duration};
 use tokio::time::{sleep, timeout};
 
 fn fixture() -> Result<Vec<String>> {
@@ -121,10 +121,9 @@ async fn replay(browser: &Browser, hashes: &[String]) -> Result<Value> {
 #[ignore = "requires local macOS Chrome and the reviewed page 79 capture"]
 async fn given_local_chrome_when_minimized_then_read_only_the_saved_ranking() -> Result<()> {
     let hashes = fixture()?;
-    let parent = PathBuf::from(env::var_os("HOME").context("Home unavailable")?)
-        .join("Library/Application Support/ScraperV2Native");
+    let parent = ensure_profile_parent()?;
     let config = BrowserConfig::builder()
-        .chrome_executable(CHROME)
+        .chrome_executable(chrome_binary()?)
         .disable_default_args()
         .with_head()
         .incognito()

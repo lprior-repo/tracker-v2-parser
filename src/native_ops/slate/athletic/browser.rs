@@ -8,7 +8,7 @@ mod queue;
 pub mod recovery;
 
 use super::worker::connect;
-use anyhow::{Result, ensure};
+use anyhow::{Context as _, Result, ensure};
 use chromiumoxide::{Browser, Page, browser::BrowserConfig};
 use futures::TryStreamExt;
 use restate_sdk::prelude::*;
@@ -25,11 +25,11 @@ use tokio::{
 #[derive(clap::Args, Debug)]
 pub struct Args {
     #[arg(long)]
-    project_env: PathBuf,
+    project_env: Option<PathBuf>,
     #[arg(long)]
-    captures: PathBuf,
+    captures: Option<PathBuf>,
     #[arg(long)]
-    port: u16,
+    port: Option<u16>,
     #[arg(long)]
     attach_chrome: bool,
     #[command(flatten)]
@@ -456,14 +456,63 @@ async fn serve(live: Arc<Mutex<Live>>, listener: TcpListener) -> Result<()> {
     Ok(())
 }
 
-async fn launch_headless(args: Args, listener: TcpListener) -> Result<()> {
+pub(super) fn chrome_info() -> Result<(PathBuf, PathBuf, bool)> {
+    let binary = dedicated::chrome_binary()?;
+    let (profile, ready) = dedicated::profile_ready()?;
+    Ok((binary, profile, ready))
+}
+
+pub(super) async fn sign_in() -> Result<()> {
+    dedicated::sign_in().await
+}
+
+pub(super) async fn check_headless_browser(verify_signed_in: bool) -> Result<Value> {
+    let (runner, local) = dedicated::Runner::start().await?;
+    let result = async {
+        let (mut client, _) = parallel::open(None, None, Some(local)).await?;
+        if !verify_signed_in {
+            return Ok(json!({
+                "headless_started": true,
+                "signed_in_verified": false,
+            }));
+        }
+        let Client::Attached(profile) = &mut client else {
+            anyhow::bail!("Expected isolated browser")
+        };
+        let mut requests = 0;
+        let (page, _) = profile.collect(queue::TRIAL, "", &mut requests).await?;
+        let rows = page
+            .get("rows")
+            .and_then(Value::as_array)
+            .map_or(0, Vec::len);
+        ensure!(
+            page.get("url") == Some(&json!(queue::TRIAL))
+                && page.get("kind") == Some(&json!("ranking"))
+                && rows > 0,
+            "Signed ranking unavailable in dedicated browser"
+        );
+        Ok(json!({
+            "headless_started": true,
+            "signed_in_verified": true,
+            "preflight_requests": requests,
+            "trial_rows": rows,
+        }))
+    }
+    .await;
+    let stop = runner.stop().await;
+    result.and_then(|value| stop.map(|()| value))
+}
+
+async fn launch_headless(
+    approved_rps: Option<u8>,
+    approved_in_flight: Option<u8>,
+    captures: PathBuf,
+    listener: TcpListener,
+) -> Result<()> {
     let (runner, local) = dedicated::Runner::start().await?;
     let result = async {
         let (mut client, extra) =
-            parallel::open(args.approved_rps, args.approved_in_flight, Some(local)).await?;
-        if args.dedicated.check_browser {
-            return Ok(());
-        }
+            parallel::open(approved_rps, approved_in_flight, Some(local)).await?;
         let Client::Attached(profile) = &mut client else {
             anyhow::bail!("Expected isolated browser")
         };
@@ -481,9 +530,9 @@ async fn launch_headless(args: Args, listener: TcpListener) -> Result<()> {
         eprintln!("Dedicated browser signed ranking confirmed | preflight requests {requests}");
         serve(
             Arc::new(Mutex::new(Live {
-                client,
                 extra,
-                captures: args.captures,
+                client,
+                captures,
             })),
             listener,
         )
@@ -495,26 +544,24 @@ async fn launch_headless(args: Args, listener: TcpListener) -> Result<()> {
 }
 pub async fn run(args: Args) -> Result<()> {
     ensure!(
-        args.attach_chrome
-            && !args.dedicated.headless
-            && !args.dedicated.sign_in
-            && matches!(
-                (args.approved_rps, args.approved_in_flight),
-                (None, None) | (Some(10), Some(2..=20))
-            ),
-        "Use normal Chrome with serial defaults or the approved shared 10 RPS limit"
+        matches!(
+            (args.approved_rps, args.approved_in_flight),
+            (None, None) | (Some(2..=10), Some(2..=8)) | (Some(10), Some(9..=20))
+        ),
+        "Approved limits must be 2..=10 RPS with 2..=8 slots or 10 RPS with 9..=20 slots"
     );
-    let lease = std::fs::File::open(&args.captures)?;
-    lease
-        .try_lock()
-        .map_err(|_| anyhow::anyhow!("Capture directory already in use or locking unavailable"))?;
-    if args.dedicated.sign_in {
-        return dedicated::sign_in().await;
-    }
     ensure!(
         args.approved_rps.is_none() || args.attach_chrome || args.dedicated.headless,
         "Parallel operation requires an attached or dedicated browser"
     );
+    if args.dedicated.sign_in {
+        return dedicated::sign_in().await;
+    }
+    if args.dedicated.check_browser {
+        let summary = check_headless_browser(false).await?;
+        println!("{summary}");
+        return Ok(());
+    }
     if args.read_directories {
         let mut profile = profile::Profile::open().await?;
         println!(
@@ -523,35 +570,49 @@ pub async fn run(args: Args) -> Result<()> {
         );
         return Ok(());
     }
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, args.port)).await?;
+    let project_env = args
+        .project_env
+        .context("--project-env is required for worker execution")?;
+    let captures = args
+        .captures
+        .context("--captures is required for worker execution")?;
+    let port = args
+        .port
+        .context("--port is required for worker execution")?;
+    ensure!(captures.is_dir(), "Existing capture directory required");
+    let lease = std::fs::File::open(&captures)?;
+    lease
+        .try_lock()
+        .map_err(|_| anyhow::anyhow!("Capture directory already in use or locking unavailable"))?;
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?;
+    dotenvy::from_path(&project_env)
+        .map_err(|_| anyhow::anyhow!("Local project environment unavailable"))?;
     if args.attach_chrome || args.dedicated.headless {
-        dotenvy::from_path(&args.project_env)
-            .map_err(|_| anyhow::anyhow!("Local project environment unavailable"))?;
-        ensure!(
-            args.captures.is_dir(),
-            "Existing capture directory required"
-        );
-        if !args.dedicated.check_browser {
-            eprintln!("{}", status().await?);
-        }
+        eprintln!("{}", status().await?);
         if args.dedicated.headless {
-            return launch_headless(args, listener).await;
+            return launch_headless(
+                args.approved_rps,
+                args.approved_in_flight,
+                captures,
+                listener,
+            )
+            .await;
         }
         let (client, extra) =
             parallel::open(args.approved_rps, args.approved_in_flight, None).await?;
         return serve(
             Arc::new(Mutex::new(Live {
-                client,
                 extra,
-                captures: args.captures,
+                client,
+                captures,
             })),
             listener,
         )
         .await;
     }
-    manual_browser(args, listener).await
+    manual_browser(captures, listener).await
 }
-async fn manual_browser(args: Args, listener: TcpListener) -> Result<()> {
+async fn manual_browser(captures: PathBuf, listener: TcpListener) -> Result<()> {
     let profile = tempfile::Builder::new()
         .prefix("tracker-signin-")
         .tempdir()?;
@@ -569,13 +630,11 @@ async fn manual_browser(args: Args, listener: TcpListener) -> Result<()> {
         .map_err(|_| anyhow::anyhow!("Chrome not available"))?;
     let (browser, handler) = Browser::launch(config).await?;
     let mut pump = tokio::spawn(handler.try_for_each(|()| futures::future::ready(Ok(()))));
-    dotenvy::from_path(&args.project_env)
-        .map_err(|_| anyhow::anyhow!("Local project environment unavailable"))?;
     let mut db = connect().await?;
     let config = crate::config::Config::parse(include_str!(
         "../../../../config/runs/athletic-high-school-2025-2026.toml"
     ))?;
-    queue::setup(&mut db, &args.captures, config.athletic_seasons).await?;
+    queue::setup(&mut db, &captures, config.athletic_seasons).await?;
     eprintln!("{}", queue::status(&mut db).await?);
     db.close().await?;
     let login = browser.new_page("about:blank").await?;
@@ -595,7 +654,7 @@ async fn manual_browser(args: Args, listener: TcpListener) -> Result<()> {
             browser: Box::new(browser),
             login,
         },
-        captures: args.captures,
+        captures,
     }));
     let result = tokio::select! {
         result=serve(live.clone(),listener)=>result,

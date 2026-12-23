@@ -1,4 +1,4 @@
-pub(super) const WIRE: std::time::Duration = std::time::Duration::from_millis(2000);
+pub(super) const WIRE: std::time::Duration = std::time::Duration::from_secs(2);
 use anyhow::{Context, Result, bail, ensure};
 use chromiumoxide::{
     Method,

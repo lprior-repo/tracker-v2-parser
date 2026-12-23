@@ -27,7 +27,7 @@ async fn main() -> Result<()> {
     let client = reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(720))
+        .timeout(Duration::from_mins(12))
         .build()?;
     let mut batch: Value = serde_json::from_reader(std::fs::File::open(proof)?)?;
     let mut pages = 0_u64;
@@ -39,15 +39,18 @@ async fn main() -> Result<()> {
         ensure!(entries.len() == 1, "Expected one page");
         let item = entries.first().context("Page")?;
         println!("{} | {item}", chrono::Utc::now());
-        if item["phase"] == "empty" {
+        if item.get("phase").and_then(Value::as_str) == Some("empty") {
             return Ok(());
         }
         ensure!(
-            item["phase"] == "saved",
+            item.get("phase").and_then(Value::as_str) == Some("saved"),
             "Acquisition stopped, manual review required"
         );
-        if item["kind"] != "directory" {
-            let url = item["url"].as_str().context("No source")?;
+        if item.get("kind").and_then(Value::as_str) != Some("directory") {
+            let url = item
+                .get("url")
+                .and_then(Value::as_str)
+                .context("No source")?;
             let file = dir.join(format!(
                 "track-batch-signed-{:x}.ndjson",
                 Sha256::digest(url.as_bytes())
@@ -61,18 +64,26 @@ async fn main() -> Result<()> {
             .await?;
             ensure!(
                 capture == receipt
-                    && receipt["url"] == url
+                    && receipt.get("url").and_then(Value::as_str) == Some(url)
                     && matches!(status.as_str(), "saved" | "review"),
                 "Capture mismatch"
             );
             if status == "saved" {
                 pages = pages.saturating_add(1);
-                rows = rows.saturating_add(item["rows"].as_u64().unwrap_or_default());
+                rows = rows.saturating_add(
+                    item.get("rows")
+                        .and_then(Value::as_u64)
+                        .map_or(0, |count| count),
+                );
             }
-            requests = requests.saturating_add(item["requests"].as_u64().context("Request count")?);
+            requests = requests.saturating_add(
+                item.get("requests")
+                    .and_then(Value::as_u64)
+                    .context("Request count")?,
+            );
             println!(
                 "{}",
-                json!({"verified":pages,"rows":rows,"requests":requests,"elapsed":start.elapsed().as_secs(),"last":url,"status":status,"next_page":receipt["next_page"]})
+                json!({"verified":pages,"rows":rows,"requests":requests,"elapsed":start.elapsed().as_secs(),"last":url,"status":status,"next_page":receipt.get("next_page")})
             );
         }
         if std::path::Path::new("pause").exists() {

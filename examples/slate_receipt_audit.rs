@@ -36,26 +36,38 @@ async fn main() -> Result<()> {
         let data: Value = serde_json::from_reader(
             std::fs::File::open(&file).with_context(|| format!("Missing {url}"))?,
         )?;
-        ensure!(data == r && r["url"] == url, "Receipt mismatch {url}");
+        ensure!(
+            data == r && r.get("url").and_then(Value::as_str) == Some(url.as_str()),
+            "Receipt mismatch {url}"
+        );
         let sport = r
             .get("competition")
             .and_then(Value::as_str)
-            .unwrap_or("other");
-        let year = r.get("season").and_then(Value::as_u64).unwrap_or_default();
+            .map_or("other", |value| value);
+        let year = r
+            .get("season")
+            .and_then(Value::as_u64)
+            .map_or(0, |value| value);
         let t = totals.entry(format!("{sport} {year}")).or_default();
-        let rows = r["rows"].as_array().context("rows")?;
+        let rows = r.get("rows").and_then(Value::as_array).context("rows")?;
         for row in rows {
             if let Some(id) = row.get(1).and_then(Value::as_str) {
                 ids.insert(id.to_owned());
             }
         }
-        let size = |k: &str| r.get(k).and_then(Value::as_array).map_or(0, Vec::len);
+        let size = |k: &str| {
+            r.get(k).and_then(Value::as_array).map_or(0_u64, |items| {
+                u64::try_from(items.len()).map_or(u64::MAX, |n| n)
+            })
+        };
         for (n, v) in t.iter_mut().zip([
             1,
-            rows.len() as u64,
-            size("marks") as u64,
-            r["rows_skipped"].as_u64().unwrap_or(0),
-            size("grade_reviews") as u64,
+            u64::try_from(rows.len()).map_or(u64::MAX, |n| n),
+            size("marks"),
+            r.get("rows_skipped")
+                .and_then(Value::as_u64)
+                .map_or(0, |n| n),
+            size("grade_reviews"),
         ]) {
             *n = n.saturating_add(v);
         }

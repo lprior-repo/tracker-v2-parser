@@ -3,6 +3,69 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::{Connection, PgConnection, postgres::PgConnectOptions};
 use std::{path::PathBuf, str::FromStr, time::Duration};
+struct Progress {
+    pages: u64,
+    rows: u64,
+    requests: u64,
+    start: std::time::Instant,
+}
+
+async fn verify_entry(
+    db: &mut PgConnection,
+    dir: &std::path::Path,
+    item: &Value,
+    progress: &mut Progress,
+) -> Result<bool> {
+    println!("{} | {item}", chrono::Utc::now());
+    if item.get("phase").and_then(Value::as_str) == Some("empty") {
+        return Ok(true);
+    }
+    ensure!(
+        item.get("phase").and_then(Value::as_str) == Some("saved"),
+        "Acquisition stopped, manual review required"
+    );
+    if item.get("kind").and_then(Value::as_str) != Some("directory") {
+        let url = item
+            .get("url")
+            .and_then(Value::as_str)
+            .context("No source")?;
+        let file = dir.join(format!(
+            "track-batch-signed-{:x}.ndjson",
+            Sha256::digest(url.as_bytes())
+        ));
+        let capture: Value = serde_json::from_reader(std::fs::File::open(file)?)?;
+        let (status, receipt): (String, Value) =
+            sqlx::query_as("SELECT status,receipt FROM slate_athletic.browser_pages WHERE url=$1")
+                .bind(url)
+                .fetch_one(&mut *db)
+                .await?;
+        ensure!(
+            capture == receipt
+                && receipt.get("url").and_then(Value::as_str) == Some(url)
+                && matches!(status.as_str(), "saved" | "review"),
+            "Capture mismatch"
+        );
+        if status == "saved" {
+            progress.pages = progress.pages.saturating_add(1);
+            progress.rows = progress.rows.saturating_add(
+                item.get("rows")
+                    .and_then(Value::as_u64)
+                    .map_or(0, |count| count),
+            );
+        }
+        progress.requests = progress.requests.saturating_add(
+            item.get("requests")
+                .and_then(Value::as_u64)
+                .context("Request count")?,
+        );
+        println!(
+            "{}",
+            json!({"verified":progress.pages,"rows":progress.rows,"requests":progress.requests,"elapsed":progress.start.elapsed().as_secs(),"last":url,"status":status,"next_page":receipt.get("next_page")})
+        );
+    }
+    Ok(false)
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let mut a = std::env::args_os().skip(1);
@@ -34,10 +97,12 @@ async fn main() -> Result<()> {
         .timeout(Duration::from_mins(205))
         .build()?;
     let mut batch: Value = serde_json::from_reader(std::fs::File::open(proof)?)?;
-    let mut pages = 0_u64;
-    let mut rows = 0_u64;
-    let mut requests = 0_u64;
-    let start = std::time::Instant::now();
+    let mut progress = Progress {
+        pages: 0,
+        rows: 0,
+        requests: 0,
+        start: std::time::Instant::now(),
+    };
     for i in 1_u64.. {
         let entries = batch.as_array().context("Expected receipt")?;
         ensure!(
@@ -45,43 +110,8 @@ async fn main() -> Result<()> {
             "Unexpected receipt count"
         );
         for item in entries {
-            println!("{} | {item}", chrono::Utc::now());
-            if item["phase"] == "empty" {
+            if verify_entry(&mut db, &dir, item, &mut progress).await? {
                 return Ok(());
-            }
-            ensure!(
-                item["phase"] == "saved",
-                "Acquisition stopped, manual review required"
-            );
-            if item["kind"] != "directory" {
-                let url = item["url"].as_str().context("No source")?;
-                let file = dir.join(format!(
-                    "track-batch-signed-{:x}.ndjson",
-                    Sha256::digest(url.as_bytes())
-                ));
-                let capture: Value = serde_json::from_reader(std::fs::File::open(file)?)?;
-                let (status, receipt): (String, Value) = sqlx::query_as(
-                    "SELECT status,receipt FROM slate_athletic.browser_pages WHERE url=$1",
-                )
-                .bind(url)
-                .fetch_one(&mut db)
-                .await?;
-                ensure!(
-                    capture == receipt
-                        && receipt["url"] == url
-                        && matches!(status.as_str(), "saved" | "review"),
-                    "Capture mismatch"
-                );
-                if status == "saved" {
-                    pages = pages.saturating_add(1);
-                    rows = rows.saturating_add(item["rows"].as_u64().unwrap_or_default());
-                }
-                requests =
-                    requests.saturating_add(item["requests"].as_u64().context("Request count")?);
-                println!(
-                    "{}",
-                    json!({"verified":pages,"rows":rows,"requests":requests,"elapsed":start.elapsed().as_secs(),"last":url,"status":status,"next_page":receipt["next_page"]})
-                );
             }
         }
         if std::path::Path::new("pause").exists() {

@@ -26,6 +26,10 @@ enum Command {
     SlateReconcile(slate::SlateReconcileArgs),
     SlateAthletic(slate::athletic::Args),
     AthleticBrowser(slate::athletic::browser::Args),
+    Athletic {
+        #[command(subcommand)]
+        command: slate::athletic::manage::CommandAction,
+    },
     Resources {
         #[command(subcommand)]
         command: resources::ResourceCommand,
@@ -41,6 +45,7 @@ async fn main() -> Result<()> {
         Command::Recovery(args) => Box::pin(recovery::run(args)).await,
         Command::SlateReconcile(args) => slate::run(&args),
         Command::AthleticBrowser(args) => Box::pin(slate::athletic::browser::run(args)).await,
+        Command::Athletic { command } => Box::pin(slate::athletic::manage::run(command)).await,
         Command::SlateAthletic(args) => slate::athletic::run(&args).await,
         Command::Resources { command } => resources::run(command).await,
     }

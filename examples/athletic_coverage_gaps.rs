@@ -60,22 +60,22 @@ async fn main() -> Result<()> {
                 completed.entry(root).or_default().insert(page);
             }
         } else {
-            invalid = invalid.saturating_add(1)
+            invalid = invalid.saturating_add(1);
         }
     }
     let mut missing = Vec::new();
     let mut pending_gaps = 0usize;
     for (root, pages) in &series {
         let max = pages.last().copied().unwrap_or(0);
-        ensure!(max < 100000, "Page number outside audit range");
+        ensure!(max < 100_000, "Page number outside audit range");
         for n in 1..=max {
             if !pages.contains(&n) {
-                missing.push(json!([root, n]))
+                missing.push(json!([root, n]));
             } else if completed
                 .get(root)
                 .is_some_and(|c| c.last().is_some_and(|v| *v > n) && !c.contains(&n))
             {
-                pending_gaps = pending_gaps.saturating_add(1)
+                pending_gaps = pending_gaps.saturating_add(1);
             }
         }
     }

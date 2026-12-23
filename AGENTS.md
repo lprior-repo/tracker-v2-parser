@@ -48,6 +48,11 @@ not a CI lane. Diagnose the failing lane before rerunning the full gate. Do not
 weaken checks, suppress source warnings, or change assertions to hide a bug. The
 user explicitly approved disabling only `clippy::missing_errors_doc` to honor the
 no-code-comments requirement.
+For local PostgreSQL test runs, export `TEST_EXPORT_READONLY_ROLE=track_scrapper_export_readonly`
+and `TEST_MIGRATION_ADMIN_DATABASE_URL='postgresql://postgres@127.0.0.1:5432/postgres'`.
+For Athletic.net rankings acquisition, prefer `examples/athletic_api_lane.rs`
+(documented in `README.md`) over browser automation; keep session cookies in a
+`0600` file outside the repo and never commit them.
 
 Manual tasks use `env -u CI` because Moon skips tasks marked `runInCI: false`
 when the calling environment already has `CI` set.

@@ -67,44 +67,7 @@ fn breakdown(label: &str, rows: &[Row], previous: bool) -> Grid {
     table
 }
 
-fn coverage(rows: &[Row], idx: &Index, summary: &Value, digest: &str) -> Grid {
-    let counts = sport_counts(rows);
-    let mut grid = vec![
-        values(&["Measure", "Count", "Scope"]),
-        vec![
-            "Slate rows".into(),
-            rows.len().to_string(),
-            "One row per input. The source ID is the Excel row on Export.".into(),
-        ],
-    ];
-    grid.extend(counts.into_iter().map(|(name, n)| {
-        let note = if name == super::PARTIAL {
-            "Coverage is partial. Other sources may contain results."
-        } else if name == "not searched" {
-            "No usable school-specific search for this row."
-        } else if name == "ambiguous" {
-            "Candidate identity or class needs review."
-        } else if name == "matched" {
-            "Name, school, state and graduation class corroborated."
-        } else {
-            "Saved sources only. Coverage may be limited to one event."
-        };
-        vec![name, n.to_string(), note.into()]
-    }));
-    grid.push(vec![
-        "Source SHA-256".into(),
-        String::new(),
-        digest.to_owned(),
-    ]);
-    grid.push(vec![
-        "Ranking pages".into(),
-        idx.pages
-            .values()
-            .map(BTreeSet::len)
-            .sum::<usize>()
-            .to_string(),
-        "Saved ranking lists by grade, event and sport. No live requests.".into(),
-    ]);
+fn append_audit_summary(grid: &mut Grid, summary: &Value) {
     [
         (
             "Archive entries missing team ID",
@@ -156,6 +119,47 @@ fn coverage(rows: &[Row], idx: &Index, summary: &Value, digest: &str) -> Grid {
             .map(|v| vec![name.into(), v.to_string(), note.into()])
     })
     .for_each(|row| grid.push(row));
+}
+
+fn coverage(rows: &[Row], idx: &Index, summary: &Value, digest: &str) -> Grid {
+    let counts = sport_counts(rows);
+    let mut grid = vec![
+        values(&["Measure", "Count", "Scope"]),
+        vec![
+            "Slate rows".into(),
+            rows.len().to_string(),
+            "One row per input. The source ID is the Excel row on Export.".into(),
+        ],
+    ];
+    grid.extend(counts.into_iter().map(|(name, n)| {
+        let note = if name == super::PARTIAL {
+            "Coverage is partial. Other sources may contain results."
+        } else if name == "not searched" {
+            "No usable school-specific search for this row."
+        } else if name == "ambiguous" {
+            "Candidate identity or class needs review."
+        } else if name == "matched" {
+            "Name, school, state and graduation class corroborated."
+        } else {
+            "Saved sources only. Coverage may be limited to one event."
+        };
+        vec![name, n.to_string(), note.into()]
+    }));
+    grid.push(vec![
+        "Source SHA-256".into(),
+        String::new(),
+        digest.to_owned(),
+    ]);
+    grid.push(vec![
+        "Ranking pages".into(),
+        idx.pages
+            .values()
+            .map(BTreeSet::len)
+            .sum::<usize>()
+            .to_string(),
+        "Saved ranking lists by grade, event and sport. No live requests.".into(),
+    ]);
+    append_audit_summary(&mut grid, summary);
     for discipline in ["XC", "Indoor", "Outdoor"] {
         let n = idx
             .inventory
