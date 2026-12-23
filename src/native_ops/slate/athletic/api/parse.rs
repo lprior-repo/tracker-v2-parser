@@ -214,23 +214,28 @@ pub fn build_rankings_request(parts: &RankingsUrl, short: Option<&str>) -> (Stri
 }
 
 #[must_use]
-pub fn has_blurred_rows(payload: &Value) -> bool {
+pub fn extract_rankings_rows(payload: &Value) -> Vec<Value> {
     payload
-        .get("results")
+        .get("groupedRankings")
         .and_then(Value::as_array)
-        .is_some_and(|rows| {
-            rows.iter()
-                .any(|row| row.get("blurred").and_then(Value::as_bool) == Some(true))
-        })
+        .and_then(|groups| groups.first())
+        .and_then(Value::as_array)
+        .or_else(|| payload.get("rankings").and_then(Value::as_array))
+        .or_else(|| payload.get("results").and_then(Value::as_array))
+        .cloned()
+        .unwrap_or_default()
+}
+
+#[must_use]
+pub fn has_blurred_rows(payload: &Value) -> bool {
+    extract_rankings_rows(payload)
+        .iter()
+        .any(|row| row.get("blurred").and_then(Value::as_bool) == Some(true))
 }
 
 #[must_use]
 pub fn build_rankings_receipt(url: &str, payload: &Value) -> Value {
-    let rows = payload
-        .get("results")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
+    let rows = extract_rankings_rows(payload);
     let count = rows.len();
     json!({
         "url": url,
@@ -407,8 +412,8 @@ mod tests {
 
     #[test]
     fn given_rankings_payload_when_checking_blur_then_detect_blurred_rows() {
-        let blurred = json!({"results": [{"AthleteName": "A"}, {"blurred": true}]});
-        let clear = json!({"results": [{"AthleteName": "A", "blurred": false}]});
+        let blurred = json!({"groupedRankings": [[{"AthleteName": "A"}, {"blurred": true}]]});
+        let clear = json!({"groupedRankings": [[{"AthleteName": "A", "blurred": false}]]});
         assert!(has_blurred_rows(&blurred));
         assert!(!has_blurred_rows(&clear));
     }
