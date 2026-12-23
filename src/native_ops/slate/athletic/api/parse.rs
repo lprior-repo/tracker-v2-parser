@@ -29,6 +29,7 @@ pub struct RankingsUrl {
     pub gender: String,
     pub event: String,
     pub grades: i64,
+    pub page: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -155,13 +156,44 @@ pub fn parse_target_url(url: &str) -> Result<TargetUrl> {
         .context("Missing grades value")?
         .parse()
         .context("Grades not numeric")?;
+    let page = match query.split_once("page=") {
+        Some((_, rest)) => {
+            let parsed: u32 = rest
+                .split('&')
+                .next()
+                .context("Missing page value")?
+                .parse()
+                .context("Page not numeric")?;
+            ensure!(parsed >= 1, "Page must be at least 1");
+            parsed
+        }
+        None => 1,
+    };
     Ok(TargetUrl::Rankings(RankingsUrl {
         discipline,
         division,
         gender,
         event,
         grades,
+        page,
     }))
+}
+
+#[must_use]
+pub fn next_rankings_page_url(url: &str, parts: &RankingsUrl, row_count: usize) -> Option<String> {
+    if row_count < 100 || parts.page >= 1000 {
+        return None;
+    }
+    let next_page = parts.page.checked_add(1)?;
+    let (base, query) = url.split_once('?')?;
+    let mut kept = Vec::new();
+    for pair in query.split('&') {
+        if !pair.is_empty() && !pair.starts_with("page=") {
+            kept.push(pair);
+        }
+    }
+    let joined = kept.join("&");
+    Some(format!("{base}?{joined}&page={next_page}"))
 }
 
 #[must_use]
@@ -172,6 +204,11 @@ pub fn build_rankings_request(parts: &RankingsUrl, short: Option<&str>) -> (Stri
         "xcRankings"
     };
     let url = format!("https://www.athletic.net/api/v1/{api_prefix}/GetRankings");
+    let q_params = if parts.page > 1 {
+        json!({"depth": 100, "grades": [parts.grades], "page": parts.page})
+    } else {
+        json!({"depth": 100, "grades": [parts.grades]})
+    };
     let body = if parts.discipline == "TrackAndField" {
         let event_short = short.map_or_else(|| parts.event.clone(), str::to_owned);
         json!({
@@ -186,7 +223,7 @@ pub fn build_rankings_request(parts: &RankingsUrl, short: Option<&str>) -> (Stri
             "indoor": Value::Null,
             "eventShort": event_short,
             "gender": parts.gender,
-            "qParams": {"depth": 100, "grades": [parts.grades]},
+            "qParams": q_params,
             "qualifyingListKey": "",
             "version": 2,
             "debug": "",
@@ -204,7 +241,7 @@ pub fn build_rankings_request(parts: &RankingsUrl, short: Option<&str>) -> (Stri
             "meetId": Value::Null,
             "distance": distance,
             "gender": parts.gender,
-            "qParams": {"depth": 100, "grades": [parts.grades]},
+            "qParams": q_params,
             "qualifyingListKey": "",
             "version": 2,
             "debug": "",
@@ -381,7 +418,40 @@ mod tests {
                 gender: "f".to_owned(),
                 event: "100m".to_owned(),
                 grades: 10,
+                page: 1,
             })
+        );
+
+        let paged = parse_target_url(
+            "https://www.athletic.net/TrackAndField/rankings/list/168416/f/100m?grades=10&page=3",
+        )?;
+        let TargetUrl::Rankings(paged_parts) = paged else {
+            anyhow::bail!("Expected rankings target");
+        };
+        assert_eq!(paged_parts.page, 3);
+        let (_, paged_body) = build_rankings_request(&paged_parts, None);
+        assert_eq!(
+            paged_body.get("qParams").and_then(|q| q.get("page")),
+            Some(&json!(3))
+        );
+        assert_eq!(
+            next_rankings_page_url(
+                "https://www.athletic.net/TrackAndField/rankings/list/168416/f/100m?grades=10&page=3",
+                &paged_parts,
+                100
+            ),
+            Some(
+                "https://www.athletic.net/TrackAndField/rankings/list/168416/f/100m?grades=10&page=4"
+                    .to_owned()
+            )
+        );
+        assert_eq!(
+            next_rankings_page_url(
+                "https://www.athletic.net/TrackAndField/rankings/list/168416/f/100m?grades=10&page=3",
+                &paged_parts,
+                42
+            ),
+            None
         );
 
         let xc = parse_target_url(

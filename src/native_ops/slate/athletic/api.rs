@@ -3,7 +3,8 @@ pub mod parse;
 use self::parse::{
     ApiScope, HttpDisposition, RankingsUrl, TargetUrl, TeamUrl, build_rankings_receipt,
     build_rankings_request, build_team_not_found_receipt, build_team_receipt, classify_http_status,
-    extract_team_results, has_blurred_rows, parse_target_url, scope_select_sql,
+    extract_rankings_rows, extract_team_results, has_blurred_rows, next_rankings_page_url,
+    parse_target_url, scope_select_sql,
 };
 use anyhow::{Context as _, Result, ensure};
 use restate_sdk::prelude::*;
@@ -97,6 +98,7 @@ enum FetchOutcome {
         url: String,
         receipt: Value,
         reason: &'static str,
+        next_url: Option<String>,
     },
     CircuitBreak(String),
     Failed(String),
@@ -245,8 +247,9 @@ async fn execute_page(lane: &LaneState, url: &str) -> Result<PageOutcome, Handle
             url: saved_url,
             receipt,
             reason,
+            next_url,
         } => {
-            save_outcome(lane, &saved_url, &receipt, reason)
+            save_outcome(lane, &saved_url, &receipt, reason, next_url.as_deref())
                 .await
                 .map_err(|err| HandlerError::from(anyhow::anyhow!("{err:#}")))?;
             Ok(PageOutcome::Saved {
@@ -351,10 +354,13 @@ async fn fetch_rankings(lane: &LaneState, url: &str, parts: &RankingsUrl) -> Fet
                     "Blurred rankings rows returned despite cookie (session expired)".to_owned(),
                 );
             }
+            let row_count = extract_rankings_rows(&payload).len();
+            let next_url = next_rankings_page_url(url, parts, row_count);
             FetchOutcome::Saved {
                 url: url.to_owned(),
                 receipt: build_rankings_receipt(url, &payload),
                 reason: "api_lane",
+                next_url,
             }
         }
         Ok(Err(HttpDisposition::CircuitBreak(reason))) => FetchOutcome::CircuitBreak(reason),
@@ -416,6 +422,7 @@ async fn fetch_team(lane: &LaneState, url: &str, parts: &TeamUrl) -> FetchOutcom
                 url: url.to_owned(),
                 receipt: build_team_not_found_receipt(url, parts),
                 reason: "api_lane_not_found",
+                next_url: None,
             };
         }
         Ok(Err(HttpDisposition::CircuitBreak(reason))) => {
@@ -432,6 +439,7 @@ async fn fetch_team(lane: &LaneState, url: &str, parts: &TeamUrl) -> FetchOutcom
             url: url.to_owned(),
             receipt: build_team_not_found_receipt(url, parts),
             reason: "api_lane_not_found",
+            next_url: None,
         };
     };
     let season_id = core
@@ -457,6 +465,7 @@ async fn fetch_team(lane: &LaneState, url: &str, parts: &TeamUrl) -> FetchOutcom
             &relay_results,
         ),
         reason: "api_lane",
+        next_url: None,
     }
 }
 
@@ -477,7 +486,13 @@ fn persist_capture(captures: &Path, url: &str, receipt: &Value) -> Result<()> {
     Ok(())
 }
 
-async fn save_outcome(lane: &LaneState, url: &str, receipt: &Value, reason: &str) -> Result<()> {
+async fn save_outcome(
+    lane: &LaneState,
+    url: &str,
+    receipt: &Value,
+    reason: &str,
+    next_url: Option<&str>,
+) -> Result<()> {
     persist_capture(&lane.captures, url, receipt)?;
     sqlx::query(
         "UPDATE slate_athletic.browser_pages \
@@ -490,6 +505,20 @@ async fn save_outcome(lane: &LaneState, url: &str, receipt: &Value, reason: &str
     .execute(&lane.pool)
     .await
     .context("Updating browser_pages row")?;
+    if let Some(next) = next_url {
+        sqlx::query(
+            "INSERT INTO slate_athletic.browser_pages (url, state, priority, status) \
+             SELECT $1, state, priority, 'pending' \
+             FROM slate_athletic.browser_pages \
+             WHERE url = $2 \
+             ON CONFLICT (url) DO NOTHING",
+        )
+        .bind(next)
+        .bind(url)
+        .execute(&lane.pool)
+        .await
+        .context("Enqueueing next rankings page")?;
+    }
     Ok(())
 }
 
