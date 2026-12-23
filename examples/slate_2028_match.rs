@@ -645,7 +645,7 @@ async fn run_adjudicate(
     );
 
     let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(120))
+        .timeout(Duration::from_mins(2))
         .build()?;
     let counters = Arc::new(AdjudicateCounters {
         done_batches: AtomicUsize::new(0),
