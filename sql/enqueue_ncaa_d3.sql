@@ -1,3 +1,17 @@
+CREATE OR REPLACE FUNCTION slate_athletic.keep_class_scope()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $function$
+BEGIN
+ IF NEW.status='pending' THEN
+   IF NEW.state = 'NCAA_D3' THEN RETURN NEW; END IF;
+   IF NOT slate_athletic.class_eligible(NEW.url) THEN RETURN NULL; END IF;
+   IF split_part(NEW.url,'/',4)='team' THEN NEW.priority=greatest(NEW.priority,100); END IF;
+ END IF;
+ RETURN NEW;
+END
+$function$;
+
 WITH outdoor_divs(season_year, div_id) AS (
     VALUES
         (2026, 168302), (2025, 157273), (2024, 143812), (2023, 134381),
