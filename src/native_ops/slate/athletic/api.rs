@@ -3,7 +3,7 @@ pub mod parse;
 use self::parse::{
     ApiScope, HttpDisposition, RankingsUrl, TargetUrl, TeamUrl, build_rankings_receipt,
     build_rankings_request, build_team_not_found_receipt, build_team_receipt, classify_http_status,
-    has_blurred_rows, parse_target_url, scope_select_sql,
+    extract_team_results, has_blurred_rows, parse_target_url, scope_select_sql,
 };
 use anyhow::{Context as _, Result, ensure};
 use restate_sdk::prelude::*;
@@ -388,6 +388,39 @@ async fn fetch_team_subresource(
     }
 }
 
+async fn fetch_team_results(
+    lane: &LaneState,
+    parts: &TeamUrl,
+    referer: &str,
+    jwt: &str,
+    season_id: i64,
+) -> std::result::Result<(Value, Value), FetchOutcome> {
+    let endpoint = if parts.sport_code == "xc" {
+        "GetSeasonBest"
+    } else {
+        "GetFullSeasonTeam"
+    };
+    let url = format!(
+        "https://www.athletic.net/api/v1/TeamHome/{endpoint}?teamId={}&seasonId={season_id}",
+        parts.team_id
+    );
+    let request = lane
+        .client
+        .get(url)
+        .header(reqwest::header::REFERER, referer)
+        .header("anettokens", jwt);
+    match send_json_request(lane, request).await {
+        Ok(Ok(value)) => Ok(extract_team_results(parts.sport_code, &value)),
+        Ok(Err(HttpDisposition::CircuitBreak(reason))) => Err(FetchOutcome::CircuitBreak(reason)),
+        Ok(Err(HttpDisposition::NotFound)) => {
+            Ok((Value::Array(Vec::new()), Value::Array(Vec::new())))
+        }
+        Ok(Err(HttpDisposition::Failure(reason))) => Err(FetchOutcome::Failed(reason)),
+        Ok(Err(HttpDisposition::Ok)) => Err(FetchOutcome::Failed("Unexpected status".to_owned())),
+        Err(err) => Err(FetchOutcome::Failed(format!("{err:#}"))),
+    }
+}
+
 async fn fetch_team(lane: &LaneState, url: &str, parts: &TeamUrl) -> FetchOutcome {
     let core_url = format!(
         "https://www.athletic.net/api/v1/TeamHome/GetTeamCore?teamId={}&sport={}&year={}",
@@ -441,9 +474,22 @@ async fn fetch_team(lane: &LaneState, url: &str, parts: &TeamUrl) -> FetchOutcom
             Ok(value) => value,
             Err(outcome) => return outcome,
         };
+    let (season_results, relay_results) =
+        match fetch_team_results(lane, parts, url, jwt, season_id).await {
+            Ok(pair) => pair,
+            Err(outcome) => return outcome,
+        };
     FetchOutcome::Saved {
         url: url.to_owned(),
-        receipt: build_team_receipt(url, parts, &core, &athletes, &calendar),
+        receipt: build_team_receipt(
+            url,
+            parts,
+            &core,
+            &athletes,
+            &calendar,
+            &season_results,
+            &relay_results,
+        ),
         reason: "api_lane",
     }
 }

@@ -1,15 +1,108 @@
 CREATE SCHEMA IF NOT EXISTS athletic_data;
 CREATE EXTENSION IF NOT EXISTS pg_trgm;
 
-DROP VIEW IF EXISTS athletic_data.harvest_summary CASCADE;
-DROP VIEW IF EXISTS athletic_data.athletes CASCADE;
-DROP VIEW IF EXISTS athletic_data.team_meets CASCADE;
-DROP VIEW IF EXISTS athletic_data.team_rosters CASCADE;
-DROP VIEW IF EXISTS athletic_data.teams CASCADE;
-DROP VIEW IF EXISTS athletic_data.performances CASCADE;
-DROP VIEW IF EXISTS athletic_data.athlete_prs CASCADE;
-DROP VIEW IF EXISTS athletic_data.seasons CASCADE;
-DROP VIEW IF EXISTS athletic_data.event_catalog CASCADE;
+DO $$
+DECLARE
+    v_name text;
+BEGIN
+    FOREACH v_name IN ARRAY ARRAY[
+        'harvest_summary', 'athletes', 'team_meets', 'team_rosters',
+        'teams', 'performances', 'athlete_prs', 'seasons', 'event_catalog'
+    ]
+    LOOP
+        IF EXISTS (
+            SELECT 1
+            FROM pg_class c
+            JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE n.nspname = 'athletic_data' AND c.relname = v_name AND c.relkind = 'v'
+        ) THEN
+            EXECUTE format('DROP VIEW athletic_data.%I CASCADE', v_name);
+        END IF;
+    END LOOP;
+END
+$$;
+
+CREATE OR REPLACE FUNCTION athletic_data.parse_grade_id(p_text text)
+RETURNS integer
+LANGUAGE sql
+IMMUTABLE
+AS $$
+    SELECT CASE lower(trim(coalesce(p_text, '')))
+        WHEN '6' THEN 6
+        WHEN '6th' THEN 6
+        WHEN '6th grade' THEN 6
+        WHEN '7' THEN 7
+        WHEN '7th' THEN 7
+        WHEN '7th grade' THEN 7
+        WHEN '8' THEN 8
+        WHEN '8th' THEN 8
+        WHEN '8th grade' THEN 8
+        WHEN '9' THEN 9
+        WHEN '9th' THEN 9
+        WHEN '9th grade' THEN 9
+        WHEN '10' THEN 10
+        WHEN '10th' THEN 10
+        WHEN '10th grade' THEN 10
+        WHEN '11' THEN 11
+        WHEN '11th' THEN 11
+        WHEN '11th grade' THEN 11
+        WHEN '12' THEN 12
+        WHEN '12th' THEN 12
+        WHEN '12th grade' THEN 12
+        WHEN 'fr' THEN 21
+        WHEN 'freshman' THEN 21
+        WHEN 'so' THEN 22
+        WHEN 'sophomore' THEN 22
+        WHEN 'jr' THEN 23
+        WHEN 'junior' THEN 23
+        WHEN 'sr' THEN 24
+        WHEN 'senior' THEN 24
+        ELSE NULL
+    END;
+$$;
+
+CREATE OR REPLACE FUNCTION athletic_data.normalize_event_short(p_event text, p_distance numeric)
+RETURNS text
+LANGUAGE sql
+IMMUTABLE
+AS $$
+    SELECT CASE lower(trim(coalesce(p_event, '')))
+        WHEN '60 meters' THEN '60m'
+        WHEN '100 meters' THEN '100m'
+        WHEN '200 meters' THEN '200m'
+        WHEN '400 meters' THEN '400m'
+        WHEN '800 meters' THEN '800m'
+        WHEN '1500 meters' THEN '1500m'
+        WHEN '1600 meters' THEN '1600m'
+        WHEN '1 mile' THEN '1mile'
+        WHEN '3000 meters' THEN '3000m'
+        WHEN '3200 meters' THEN '3200m'
+        WHEN '2 miles' THEN '2mile'
+        WHEN '5000 meters' THEN '5000m'
+        WHEN '10,000 meters' THEN '10 km'
+        WHEN '60m hurdles' THEN '60mh'
+        WHEN '100m hurdles' THEN '100mh'
+        WHEN '110m hurdles' THEN '110mh'
+        WHEN '300m hurdles' THEN '300mh'
+        WHEN '400m hurdles' THEN '400mh'
+        WHEN '3000m steeplechase' THEN '3ksteeple'
+        WHEN 'high jump' THEN 'hj'
+        WHEN 'pole vault' THEN 'pv'
+        WHEN 'long jump' THEN 'lj'
+        WHEN 'triple jump' THEN 'tj'
+        WHEN 'shot put' THEN 'shot'
+        WHEN 'discus' THEN 'discus'
+        WHEN 'hammer' THEN 'hammer'
+        WHEN 'weight throw' THEN 'weight'
+        WHEN 'javelin' THEN 'javelin'
+        WHEN 'heptathlon' THEN 'heptathlon'
+        WHEN 'decathlon' THEN 'decathlon'
+        WHEN 'pentathlon (indoor)' THEN 'indoor pentathlon'
+        WHEN 'pentathlon (outdoor)' THEN 'outdoor pentathlon'
+        WHEN '' THEN CASE WHEN p_distance IS NOT NULL THEN round(p_distance)::bigint::text ELSE NULL END
+        ELSE lower(trim(p_event))
+    END;
+$$;
 
 CREATE OR REPLACE FUNCTION athletic_data.grade_label(p_grade_id integer)
 RETURNS text
@@ -454,10 +547,91 @@ BEGIN
         WHERE bp.url LIKE '%/rankings/list/%'
           AND jsonb_typeof(r) = 'array'
     ),
+    team_result_rows AS (
+        SELECT
+            CASE
+                WHEN (r->>'IDResult') ~ '^[0-9]+$' THEN 'r:' || (r->>'IDResult')
+                WHEN nullif(r->>'ShortCode', '') IS NOT NULL THEN 'c:' || (r->>'ShortCode')
+                ELSE 'f:' || md5(
+                    coalesce(r->>'IDAthlete', '') || '|' ||
+                    coalesce(bp.receipt->'seasonInfo'->>'seasonId', bp.receipt->>'year', '') || '|' ||
+                    coalesce(r->>'Event', r->>'Distance', '') || '|' ||
+                    coalesce(r->>'Result', '') || '|' ||
+                    coalesce(r->>'IDMeet', '')
+                )
+            END AS perf_key,
+            CASE WHEN (r->>'IDResult') ~ '^[0-9]+$' THEN (r->>'IDResult')::bigint END AS result_id,
+            nullif(r->>'ShortCode', '') AS result_short_code,
+            CASE
+                WHEN (bp.receipt->'team'->>'Level') = '8' THEN 'college'
+                WHEN (bp.receipt->'team'->>'Level') = '2' THEN 'middle_school'
+                WHEN (bp.receipt->'team'->>'Level') = '16' THEN 'club'
+                ELSE 'high_school'
+            END AS competition_level,
+            CASE WHEN coalesce(bp.receipt->>'sport', '') = 'xc' THEN 'CrossCountry' ELSE 'TrackAndField' END AS discipline,
+            coalesce(nullif(bp.receipt->>'sport', ''), 'tfo') AS sport,
+            coalesce(bp.receipt->>'sport', '') = 'tfi' AS is_indoor,
+            coalesce(
+                CASE WHEN (bp.receipt->'seasonInfo'->>'seasonId') ~ '^[0-9]+$' THEN (bp.receipt->'seasonInfo'->>'seasonId')::integer END,
+                CASE WHEN (bp.receipt->>'year') ~ '^[0-9]+$' THEN (bp.receipt->>'year')::integer END
+            ) AS season_id,
+            CASE WHEN (bp.receipt->>'year') ~ '^[0-9]+$' THEN (bp.receipt->>'year')::integer END AS season_year,
+            NULL::bigint AS division_id,
+            upper(nullif(r->>'GenderID', '')) AS gender,
+            CASE WHEN (r->>'IDEvent') ~ '^[0-9]+$' THEN (r->>'IDEvent')::integer END AS event_id,
+            athletic_data.normalize_event_short(
+                r->>'Event',
+                CASE WHEN (r->>'Distance') ~ '^[0-9]+(\.[0-9]+)?$' THEN (r->>'Distance')::numeric END
+            ) AS event_short,
+            coalesce(
+                nullif(r->>'Event', ''),
+                CASE WHEN (r->>'Distance') ~ '^[0-9]+(\.[0-9]+)?$' THEN round((r->>'Distance')::numeric)::bigint::text || 'm' END
+            ) AS event_name,
+            CASE WHEN (r->>'Distance') ~ '^[0-9]+(\.[0-9]+)?$' THEN round((r->>'Distance')::numeric)::integer END AS distance_m,
+            CASE WHEN (r->>'IDAthlete') ~ '^[0-9]+$' THEN (r->>'IDAthlete')::bigint END AS athlete_id,
+            nullif(trim(coalesce(r->>'FirstName', '') || ' ' || coalesce(r->>'LastName', '')), '') AS athlete_name,
+            NULL::text AS athlete_handle,
+            CASE WHEN (r->>'Age') ~ '^[0-9]+$' THEN (r->>'Age')::integer END AS age,
+            athletic_data.parse_grade_id(coalesce(r->>'SingularGradeDesc', r->>'ShortDesc')) AS grade_id,
+            coalesce(
+                CASE WHEN (bp.receipt->'team'->>'IDTeam') ~ '^[0-9]+$' THEN (bp.receipt->'team'->>'IDTeam')::bigint END,
+                CASE WHEN (bp.receipt->>'teamId') ~ '^[0-9]+$' THEN (bp.receipt->>'teamId')::bigint END
+            ) AS team_id,
+            nullif(bp.receipt->'team'->>'Name', '') AS team_name,
+            NULL::text AS team_mascot,
+            nullif(bp.receipt->'team'->>'State', '') AS state,
+            nullif(bp.receipt->'team'->>'Country', '') AS country,
+            nullif(r->>'Result', '') AS mark_display,
+            NULL::text AS mark_secondary,
+            CASE
+                WHEN (r->>'SortInt') ~ '^-?[0-9]+$' THEN (r->>'SortInt')::bigint
+                WHEN (r->>'SortValue') ~ '^-?[0-9]+(\.[0-9]+)?$' THEN round((r->>'SortValue')::numeric * 1000)::bigint
+            END AS sort_int,
+            CASE WHEN (r->>'Wind') ~ '^-?[0-9]+(\.[0-9]+)?$' THEN (r->>'Wind')::numeric END AS wind,
+            CASE WHEN (r->>'FAT') IN ('1', 'true') THEN true WHEN (r->>'FAT') IN ('0', 'false') THEN false END AS is_fat,
+            CASE
+                WHEN coalesce(r->>'PersonalBest', r->>'PersonalRecord') IN ('1', 'true') THEN true
+                WHEN coalesce(r->>'PersonalBest', r->>'PersonalRecord') IN ('0', 'false') THEN false
+            END AS is_personal_best,
+            nullif(r->>'Round', '') AS round,
+            CASE WHEN (r->>'Place') ~ '^[0-9]+$' THEN (r->>'Place')::integer END AS rank,
+            CASE WHEN (r->>'IDMeet') ~ '^[0-9]+$' THEN (r->>'IDMeet')::bigint END AS meet_id,
+            nullif(r->>'MeetName', '') AS meet_name,
+            CASE WHEN (r->>'MeetDate') ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}' THEN (r->>'MeetDate')::timestamp END AS result_date,
+            'team_season'::text AS source_kind,
+            bp.url AS source_url,
+            2 AS src_prio
+        FROM _sync_batch bp
+        CROSS JOIN LATERAL jsonb_array_elements(coalesce(bp.receipt->'seasonResults', '[]'::jsonb)) AS r
+        WHERE bp.receipt->>'source' = 'athletic_api_team'
+          AND jsonb_typeof(r) = 'object'
+    ),
     unioned AS (
         SELECT * FROM api_rows
         UNION ALL
         SELECT * FROM legacy_rows
+        UNION ALL
+        SELECT * FROM team_result_rows
     )
     SELECT DISTINCT ON (perf_key)
         perf_key,

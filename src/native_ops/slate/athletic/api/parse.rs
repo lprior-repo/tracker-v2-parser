@@ -248,15 +248,44 @@ pub fn build_rankings_receipt(url: &str, payload: &Value) -> Value {
 }
 
 #[must_use]
+pub fn extract_team_results(sport_code: &str, payload: &Value) -> (Value, Value) {
+    if sport_code == "xc" {
+        let results = payload
+            .get("results")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        (Value::Array(results), Value::Array(Vec::new()))
+    } else {
+        let data = payload.get("data");
+        let results = data
+            .and_then(|obj| obj.get("athleteResults"))
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let relays = data
+            .and_then(|obj| obj.get("relayResults"))
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        (Value::Array(results), Value::Array(relays))
+    }
+}
+
+#[must_use]
 pub fn build_team_receipt(
     url: &str,
     parts: &TeamUrl,
     core: &Value,
     athletes: &Value,
     calendar: &Value,
+    season_results: &Value,
+    relay_results: &Value,
 ) -> Value {
     let athlete_count = athletes.as_array().map_or(0, Vec::len);
     let calendar_count = calendar.as_array().map_or(0, Vec::len);
+    let season_result_count = season_results.as_array().map_or(0, Vec::len);
+    let relay_result_count = relay_results.as_array().map_or(0, Vec::len);
     json!({
         "url": url,
         "source": "athletic_api_team",
@@ -270,6 +299,10 @@ pub fn build_team_receipt(
         "athleteCount": athlete_count,
         "calendar": calendar,
         "calendarCount": calendar_count,
+        "seasonResults": season_results,
+        "seasonResultCount": season_result_count,
+        "relayResults": relay_results,
+        "relayResultCount": relay_result_count,
     })
 }
 
@@ -287,6 +320,10 @@ pub fn build_team_not_found_receipt(url: &str, parts: &TeamUrl) -> Value {
         "athleteCount": 0,
         "calendar": [],
         "calendarCount": 0,
+        "seasonResults": [],
+        "seasonResultCount": 0,
+        "relayResults": [],
+        "relayResultCount": 0,
     })
 }
 
@@ -416,5 +453,23 @@ mod tests {
         let clear = json!({"groupedRankings": [[{"AthleteName": "A", "blurred": false}]]});
         assert!(has_blurred_rows(&blurred));
         assert!(!has_blurred_rows(&clear));
+    }
+
+    #[test]
+    fn given_team_result_payloads_when_extracting_then_preserve_tf_and_xc_rows() {
+        let tf_payload = json!({
+            "data": {
+                "athleteResults": [{"IDResult": 1, "Event": "100 Meters"}],
+                "relayResults": [{"IDResult": 2, "Event": "4x100 Relay"}]
+            }
+        });
+        let (tf_rows, tf_relays) = extract_team_results("tfo", &tf_payload);
+        assert_eq!(tf_rows.as_array().map(Vec::len), Some(1));
+        assert_eq!(tf_relays.as_array().map(Vec::len), Some(1));
+
+        let xc_payload = json!({"results": [{"IDResult": 3, "Distance": 5000.0}]});
+        let (xc_rows, xc_relays) = extract_team_results("xc", &xc_payload);
+        assert_eq!(xc_rows.as_array().map(Vec::len), Some(1));
+        assert_eq!(xc_relays.as_array().map(Vec::len), Some(0));
     }
 }
