@@ -81,7 +81,14 @@ impl Runner {
         let targets = config.enabled_sources().into_iter().try_fold(
             Vec::new(),
             |mut targets, source| -> Result<_> {
-                targets.extend(sources::seeds(source, &config.states, config.season)?);
+                let seasons = if config.athletic_seasons.is_empty() {
+                    std::slice::from_ref(&config.season)
+                } else {
+                    config.athletic_seasons.as_slice()
+                };
+                for &season in seasons {
+                    targets.extend(sources::seeds(source, &config.states, season)?);
+                }
                 Ok(targets)
             },
         )?;
@@ -128,5 +135,29 @@ fn combine(result: Result<()>, cleanup: Result<()>) -> Result<()> {
         (Err(error), Err(cleanup)) => {
             Err(error.context(format!("cleanup also failed: {cleanup:#}")))
         }
+    }
+}
+
+#[cfg(test)]
+mod athletic_season_tests {
+    use super::*;
+    #[test]
+    fn given_an_inventory_scope_when_discovering_then_both_track_seasons_are_seeded_for_each_year()
+    -> Result<()> {
+        let cfg = Config::parse(include_str!("../config/runs/slate-athletic-2028.toml"))?;
+        let seeds = Runner::discover_targets(&cfg)?;
+        for year in [2025, 2026] {
+            for indoor in [true, false] {
+                let found = seeds
+                    .iter()
+                    .filter(|t| {
+                        t.url.contains(&format!("seasonId={year}&"))
+                            && t.url.ends_with(&format!("indoor={indoor}"))
+                    })
+                    .count();
+                assert_eq!(found, 1);
+            }
+        }
+        Ok(())
     }
 }

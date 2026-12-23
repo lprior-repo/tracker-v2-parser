@@ -1,11 +1,11 @@
 mod bio;
 mod competition;
-mod directory;
+pub(crate) mod directory;
 mod event_types;
 mod meet;
 mod rankings;
 mod team;
-mod values;
+pub(crate) mod values;
 
 #[cfg(test)]
 mod tests;

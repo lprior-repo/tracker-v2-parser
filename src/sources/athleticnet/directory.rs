@@ -137,7 +137,7 @@ fn division_target(id: &str, context: PageContext) -> Target {
     )
 }
 
-pub(super) fn state_code(raw: &str) -> Option<&'static str> {
+pub fn state_code(raw: &str) -> Option<&'static str> {
     STATES
         .iter()
         .find(|(code, name)| raw.eq_ignore_ascii_case(code) || raw.eq_ignore_ascii_case(name))
