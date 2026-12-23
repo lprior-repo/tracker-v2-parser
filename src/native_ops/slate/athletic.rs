@@ -1,3 +1,4 @@
+pub mod api;
 pub mod browser;
 mod bulk;
 mod checkpoint;

@@ -25,6 +25,7 @@ enum Command {
     Recovery(recovery::RecoveryArgs),
     SlateReconcile(slate::SlateReconcileArgs),
     SlateAthletic(slate::athletic::Args),
+    AthleticApi(slate::athletic::api::Args),
     AthleticBrowser(slate::athletic::browser::Args),
     Athletic {
         #[command(subcommand)]
@@ -44,6 +45,7 @@ async fn main() -> Result<()> {
         Command::Migration { command } => migration::run(command).await,
         Command::Recovery(args) => Box::pin(recovery::run(args)).await,
         Command::SlateReconcile(args) => slate::run(&args),
+        Command::AthleticApi(args) => Box::pin(slate::athletic::api::run(args)).await,
         Command::AthleticBrowser(args) => Box::pin(slate::athletic::browser::run(args)).await,
         Command::Athletic { command } => Box::pin(slate::athletic::manage::run(command)).await,
         Command::SlateAthletic(args) => slate::athletic::run(&args).await,

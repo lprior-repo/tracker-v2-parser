@@ -1,10 +1,11 @@
 mod plan;
 
+use super::api::parse::ApiScope;
 use super::browser;
 use super::worker::connect;
 use anyhow::{Context, Result, bail, ensure};
 use chrono::Utc;
-use clap::{Args, Subcommand};
+use clap::{Args, Subcommand, ValueEnum};
 use futures::TryStreamExt;
 use rustix::process::{Pid, Signal, kill_process, kill_process_group};
 use serde_json::{Value, json};
@@ -64,8 +65,22 @@ pub struct MaterializeArgs {
     captures: PathBuf,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum RunMode {
+    Browser,
+    Api,
+}
+
 #[derive(Debug, Args)]
 pub struct RunArgs {
+    #[arg(long, default_value = "browser")]
+    mode: RunMode,
+    #[arg(long, default_value = "all")]
+    scope: ApiScope,
+    #[arg(long)]
+    cookie_file: Option<PathBuf>,
+    #[arg(long)]
+    proxy: Option<String>,
     #[arg(long)]
     project_env: Option<PathBuf>,
     #[arg(long)]
@@ -556,11 +571,12 @@ async fn register_deployment(admin: &str, worker_uri: &str) -> Result<Value> {
 async fn invoke_collect(
     client: &reqwest::Client,
     ingress: &str,
+    service: &str,
     idempotency_key: &str,
     limit: usize,
 ) -> Result<Value> {
     let response = client
-        .post(format!("{ingress}/AthleticSignedBrowser/collect"))
+        .post(format!("{ingress}/{service}/collect"))
         .header("idempotency-key", idempotency_key)
         .json(&limit)
         .send()
@@ -578,6 +594,7 @@ async fn invoke_collect(
 async fn run_batches(
     client: &reqwest::Client,
     ingress: &str,
+    service: &str,
     run_id: &str,
     limits: plan::Limits,
     max_pages: Option<usize>,
@@ -600,7 +617,7 @@ async fn run_batches(
                 eprintln!("Received SIGINT; stopping before batch {next_batch}");
                 return Ok(("interrupted", total_saved, batches, Some("SIGINT".to_owned())));
             }
-            result = invoke_collect(client, ingress, &key, request_size) => result?,
+            result = invoke_collect(client, ingress, service, &key, request_size) => result?,
         };
         batches = next_batch;
         match plan::classify_batch(&raw, request_size)? {
@@ -649,6 +666,10 @@ async fn check_db_ready(captures: &Path, materialize_missing: bool) -> Result<()
 }
 
 struct RunContext {
+    mode: RunMode,
+    scope: ApiScope,
+    cookie_file: Option<PathBuf>,
+    proxy: Option<String>,
     run_id: String,
     run_dir: PathBuf,
     restate_bin: PathBuf,
@@ -676,11 +697,20 @@ async fn prepare_run(args: &RunArgs) -> Result<RunContext> {
         .canonicalize()
         .context("Resolving captures directory")?;
     check_db_ready(&captures, args.materialize_missing).await?;
-    let (_, _, profile_ready) = browser::chrome_info()?;
-    ensure!(
-        profile_ready,
-        "Dedicated AthleticRankings profile not initialized; run `native-ops athletic sign-in` first"
-    );
+    let cookie_file = match &args.cookie_file {
+        Some(path) => Some(
+            path.canonicalize()
+                .with_context(|| format!("Resolving cookie file {}", path.display()))?,
+        ),
+        None => None,
+    };
+    if args.mode == RunMode::Browser {
+        let (_, _, profile_ready) = browser::chrome_info()?;
+        ensure!(
+            profile_ready,
+            "Dedicated AthleticRankings profile not initialized; run `native-ops athletic sign-in` first"
+        );
+    }
     let restate_bin = find_restate_bin(args.restate_bin.as_deref())?;
     let worker_bin = match &args.worker_bin {
         Some(path) => path.clone(),
@@ -717,6 +747,10 @@ async fn prepare_run(args: &RunArgs) -> Result<RunContext> {
         plan::restate_toml(&restate_data, fabric, admin_port, ingress_port)?,
     )?;
     Ok(RunContext {
+        mode: args.mode,
+        scope: args.scope,
+        cookie_file,
+        proxy: args.proxy.clone(),
         run_id,
         restate_log: run_dir.join("restate.log"),
         worker_log: run_dir.join("worker.log"),
@@ -729,6 +763,58 @@ async fn prepare_run(args: &RunArgs) -> Result<RunContext> {
         ports,
         toml_path,
     })
+}
+
+fn build_worker_args(
+    ctx: &RunContext,
+    worker_port: u16,
+) -> (&'static str, &'static str, Vec<OsString>) {
+    match ctx.mode {
+        RunMode::Browser => (
+            "athletic-browser",
+            "AthleticSignedBrowser",
+            vec![
+                OsString::from("athletic-browser"),
+                OsString::from("--headless"),
+                OsString::from("--project-env"),
+                ctx.project_env.as_os_str().to_owned(),
+                OsString::from("--captures"),
+                ctx.captures.as_os_str().to_owned(),
+                OsString::from("--port"),
+                OsString::from(worker_port.to_string()),
+                OsString::from("--approved-rps"),
+                OsString::from(ctx.limits.rps.to_string()),
+                OsString::from("--approved-in-flight"),
+                OsString::from(ctx.limits.in_flight.to_string()),
+            ],
+        ),
+        RunMode::Api => {
+            let mut args = vec![
+                OsString::from("athletic-api"),
+                OsString::from("--project-env"),
+                ctx.project_env.as_os_str().to_owned(),
+                OsString::from("--captures"),
+                ctx.captures.as_os_str().to_owned(),
+                OsString::from("--port"),
+                OsString::from(worker_port.to_string()),
+                OsString::from("--approved-rps"),
+                OsString::from(ctx.limits.rps.to_string()),
+                OsString::from("--approved-in-flight"),
+                OsString::from(ctx.limits.in_flight.to_string()),
+                OsString::from("--scope"),
+                OsString::from(ctx.scope.to_string()),
+            ];
+            if let Some(cookie_file) = &ctx.cookie_file {
+                args.push(OsString::from("--cookie-file"));
+                args.push(cookie_file.as_os_str().to_owned());
+            }
+            if let Some(proxy) = &ctx.proxy {
+                args.push(OsString::from("--proxy"));
+                args.push(OsString::from(proxy));
+            }
+            ("athletic-api", "AthleticApiLane", args)
+        }
+    }
 }
 
 async fn execute_run(
@@ -757,23 +843,11 @@ async fn execute_run(
         &ctx.restate_log,
     )
     .await?;
+    let (worker_label, service_name, worker_args) = build_worker_args(ctx, worker_port);
     let mut worker = OwnedProcess::spawn(
-        "athletic-browser",
+        worker_label,
         &ctx.worker_bin,
-        &[
-            OsString::from("athletic-browser"),
-            OsString::from("--headless"),
-            OsString::from("--project-env"),
-            ctx.project_env.as_os_str().to_owned(),
-            OsString::from("--captures"),
-            ctx.captures.as_os_str().to_owned(),
-            OsString::from("--port"),
-            OsString::from(worker_port.to_string()),
-            OsString::from("--approved-rps"),
-            OsString::from(ctx.limits.rps.to_string()),
-            OsString::from("--approved-in-flight"),
-            OsString::from(ctx.limits.in_flight.to_string()),
-        ],
+        &worker_args,
         &ctx.run_dir,
         &ctx.worker_log,
         false,
@@ -784,12 +858,13 @@ async fn execute_run(
     processes.worker = Some(worker);
     let deployment = register_deployment(&admin_url, &worker_url).await?;
     eprintln!(
-        "Registered worker {} (deployment {}) | rps={} in_flight={} batch_size={}",
+        "Registered worker {} (deployment {}) | service={} rps={} in_flight={} batch_size={}",
         worker_url,
         deployment
             .get("id")
             .and_then(Value::as_str)
             .map_or("unknown", |id| id),
+        service_name,
         ctx.limits.rps,
         ctx.limits.in_flight,
         ctx.limits.batch_size
@@ -797,6 +872,7 @@ async fn execute_run(
     run_batches(
         &collect_http,
         &ingress_url,
+        service_name,
         &ctx.run_id,
         ctx.limits,
         max_pages,
