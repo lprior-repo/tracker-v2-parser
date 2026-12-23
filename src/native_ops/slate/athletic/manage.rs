@@ -641,13 +641,24 @@ async fn run_batches(
             }
             plan::BatchOutcome::Stopped { saved, reason } => {
                 total_saved = total_saved.saturating_add(saved);
-                if reason.contains("429") && consecutive_rate_limits < 8 {
-                    consecutive_rate_limits = consecutive_rate_limits.saturating_add(1);
-                    let cooldown_secs = u64::from(consecutive_rate_limits)
-                        .saturating_mul(60)
-                        .min(300);
+                if reason.contains("429") {
+                    let cooldown_secs = if saved > 0 {
+                        consecutive_rate_limits = 0;
+                        35
+                    } else {
+                        if consecutive_rate_limits >= 8 {
+                            eprintln!(
+                                "Scraper stopped after 8 consecutive 0-save 429s (total {total_saved}): {reason}"
+                            );
+                            return Ok(("stopped", total_saved, batches, Some(reason)));
+                        }
+                        consecutive_rate_limits = consecutive_rate_limits.saturating_add(1);
+                        u64::from(consecutive_rate_limits)
+                            .saturating_mul(60)
+                            .min(300)
+                    };
                     eprintln!(
-                        "{} | batch {batches} | +{saved} saved (total {total_saved}) | {reason} | cooling down {cooldown_secs}s ({consecutive_rate_limits}/8)",
+                        "{} | batch {batches} | +{saved} saved (total {total_saved}) | {reason} | cooling down {cooldown_secs}s (zero_streak={consecutive_rate_limits}/8)",
                         Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
                     );
                     tokio::select! {
