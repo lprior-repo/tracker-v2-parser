@@ -87,6 +87,7 @@ struct LlmDecision {
 struct GpuEndpoint {
     label: &'static str,
     url: &'static str,
+    model: &'static str,
 }
 
 struct InquiryBatch {
@@ -173,10 +174,12 @@ const GPU_ENDPOINTS: [GpuEndpoint; 2] = [
     GpuEndpoint {
         label: "llm_5090",
         url: "http://127.0.0.1:11000/v1/chat/completions",
+        model: "muse-glimmer-1.5-30b",
     },
     GpuEndpoint {
         label: "llm_3090",
         url: "http://127.0.0.1:11001/v1/chat/completions",
+        model: "muse-glimmer-1.5-30b",
     },
 ];
 
@@ -420,7 +423,7 @@ async fn call_gpu_batch(
 ) -> Result<Vec<LlmDecision>> {
     let user_payload = serde_json::to_string(items)?;
     let body = json!({
-        "model": "qwen4-35b-a3b",
+        "model": endpoint.model,
         "messages": [
             {"role": "system", "content": SYSTEM_PROMPT},
             {"role": "user", "content": user_payload}
